@@ -1,0 +1,30 @@
+{
+  "MCTuner": [
+    "YZH-32/MCTuner",
+    "23882d8ad2f3d1b2a8dd0c20a56bb1b670c2b58b"
+  ],
+  "GPTuner": [
+    "SolidLao/GPTuner",
+    "89401e61925c173f283cc283c847fb0943efdb37"
+  ],
+  "KnobsTuningEA": [
+    "PKU-DAIR/KnobsTuningEA",
+    "13290f8dcef965a62820c41b74af097b93dd54a5"
+  ],
+  "CATune": [
+    "lanfangping/CATune",
+    "709925ec24df2d36250031f272b4c8a3b4b7585a"
+  ],
+  "DiagTune": [
+    "xinyueyangiscas/DiagTune",
+    "69ca4b1cb43de010b907e84ace449a8a54ac731f"
+  ],
+  "Andromeda": [
+    "ruc-datalab/Andromeda",
+    "d6d2bf6dc71c02b4738cb483fb65989b06896c53"
+  ],
+  "BenchBase": [
+    "cmu-db/benchbase",
+    "33c00473807ebd49304d114a6d769d2d2b2bbb34"
+  ]
+}
