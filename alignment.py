@@ -48,14 +48,14 @@ def pairs(y):
     return pos,w*known[:,None]*known[None,:]
 
 
-def train(include_live=False):
+def train(include_live=False, model=MODEL, provider=training_data):
     with (STATE/"training.lock").open("w") as lock:
         fcntl.flock(lock,fcntl.LOCK_EX)
-        if MODEL.exists():
+        if model.exists():
             print("Frozen model already exists. No API call or retraining.")
             return
         torch.manual_seed(2026)
-        rows,labels = training_data(include_live)
+        rows,labels = provider(include_live)
         x = torch.stack([vector(r["sql"]) for r in rows])
         y = torch.tensor([[float(k in labels[r["id"]]) for k in KNOBS] for r in rows])
         pos,w = pairs(y)
@@ -78,10 +78,10 @@ def train(include_live=False):
         meta = dict(templates=len(rows),positive=int(target.sum()),negative=int((1-target[valid]).sum()),ignored=int((~valid).sum()),
                     universal=[k for k,count in zip(KNOBS,y.sum(0)) if count==len(y)],
                     train_loss=float(loss.detach()),knobs=KNOBS)
-        save(STATE/"offline.json",meta)
-        tmp = MODEL.with_suffix(".tmp")
+        save(STATE/("offline.json" if model==MODEL else model.stem+".json"),meta)
+        tmp = model.with_suffix(".tmp")
         torch.save({"state":net.state_dict(),"meta":meta,"support":y.sum(0)},tmp)
-        tmp.replace(MODEL)
+        tmp.replace(model)
         print(meta)
 
 
@@ -106,8 +106,8 @@ def agglomerate(z,threshold=.68,limit=5):
 
 
 @torch.no_grad()
-def infer(rows,threshold=.68,limit=5):
-    blob = torch.load(MODEL,map_location="cpu",weights_only=True)
+def infer(rows,threshold=.68,limit=5,model=MODEL):
+    blob = torch.load(model,map_location="cpu",weights_only=True)
     if blob["meta"]["knobs"]!=KNOBS:
         raise ValueError("Frozen catalog mismatch")
     net=Align()

@@ -69,7 +69,7 @@ def snapshot():
     tmp=[Path(x) for x in conf["tmpdir"].split(":")]
     paths=[db,redo]+tmp
     disks={str(p):dict(dev=p.stat().st_dev,free=shutil.disk_usage(p).free) for p in paths}
-    poll="Innodb_log_waits Innodb_buffer_pool_pages_free Innodb_buffer_pool_pages_total Innodb_buffer_pool_reads Innodb_buffer_pool_read_requests Innodb_buffer_pool_wait_free Innodb_os_log_written Binlog_cache_disk_use Max_used_connections Threads_connected Uptime Innodb_buffer_pool_pages_dirty"
+    poll="Innodb_log_waits Innodb_buffer_pool_pages_free Innodb_buffer_pool_pages_total Innodb_buffer_pool_reads Innodb_buffer_pool_read_requests Innodb_buffer_pool_wait_free Innodb_os_log_written Binlog_cache_disk_use Max_used_connections Threads_connected Uptime Innodb_buffer_pool_pages_dirty Innodb_row_lock_time Innodb_row_lock_waits Innodb_data_reads Innodb_data_writes"
     info=dict(system=sys,disks=disks,data=str(db),redo=str(redo),tmp=list(map(str,tmp)),version=conf["version"],
               db_bounds=raw,current=now,connections=int(conf["max_connections"]),
               pool_step=int(conf["innodb_buffer_pool_chunk_size"])*int(conf["innodb_buffer_pool_instances"]),

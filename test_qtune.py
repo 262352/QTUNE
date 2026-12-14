@@ -60,6 +60,55 @@ class Tests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 GlobalAgent("mock").coordinate([],self.s,self.p)
 
+    def test_feedback(self):
+        from feedback import feedback
+        def row(i,n,v):
+            return dict(id=i,calls=n,ps=n*v*10**6)
+        before=[row("a",30,10),row("b",30,20),row("c",30,30)]
+        after=[row("a",60,8),row("b",25,24),row("d",5,4)]
+        x=feedback(after,before)
+        self.assertEqual([q["state"] for q in x.values()],["faster","slower","unknown","unknown"])
+        self.assertEqual(x["b"]["extra_ms"],100)
+        self.assertGreater(x["b"]["priority"],x["b"]["time_fraction"])
+
+    def test_interval(self):
+        from feedback import interval, COUNTERS
+        a=dict(id="a",**dict.fromkeys(COUNTERS,100))
+        b=dict(a,calls=130,ps=105)
+        self.assertEqual(interval([a],[b])[0]["calls"],30)
+        with self.assertRaises(ValueError):
+            interval([b],[a])
+
+    def test_joint_conflict(self):
+        from council import joint,conflicts,check
+        x={"a":{"proposal":{SORT:65536}},"b":{"proposal":{SORT:262144}}}
+        feasible,rejected=joint(x,self.s,[])
+        self.assertEqual(len(feasible),3)
+        self.assertTrue(rejected)
+        self.assertIn(SORT,conflicts(x))
+        with self.assertRaises(ValueError):
+            check(self.s,{POOL:1024})
+
+    def test_llm_invalid(self):
+        from council import decide
+        with patch("council.ask",return_value={"option":"SQL"}):
+            with self.assertRaises(ValueError):
+                decide("",{},{"hold":{}},["a"])
+
+    def test_guard(self):
+        from online import accepts
+        self.assertFalse(accepts(dict(tps=120,p95=111),dict(tps=100,p95=100)))
+        self.assertTrue(accepts(dict(tps=103,p95=101),dict(tps=100,p95=100)))
+
+    def test_estimate(self):
+        from estimates import summarize,explain
+        q=summarize({"query_block":{"cost_info":{"query_cost":"3.5"},
+                    "ordering_operation":{"using_filesort":True,"table":{"table_name":"t","access_type":"ALL"}}}})
+        self.assertEqual(q["flags"],["using_filesort"])
+        self.assertEqual(q["optimizer_cost"],3.5)
+        with self.assertRaises(ValueError):
+            explain([],{SORT:"1;SELECT 2"})
+
     def test_disk_insufficient(self):
         with self.assertRaises(ValueError):
             plan(self.s,temp_per_session=2**27)

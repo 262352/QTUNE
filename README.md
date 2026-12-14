@@ -1,6 +1,6 @@
 # Qtune
 
-A read-only MySQL 8.0.30+ TPC-C configuration advisor. **This is an experimental implementation, not the original QTune paper.** Run on the same Linux instance as mysqld (cgroup v2). Python 3.10+, PyTorch, git, curl and mysql CLI required. No database settings are applied.
+A MySQL 8.0.30+ TPC-C configuration advisor and opt-in DeepSeek online research loop. **This is an experimental implementation, not the original QTune paper.** Run on the same Linux instance as mysqld (cgroup v2). Python 3.10+, PyTorch, git, curl and mysql CLI required. The original qtune.py commands stay read-only. See ONLINE.md before running online.py, which changes global settings temporarily and executes transactions.
 
 ## From a clean checkout
 
@@ -42,4 +42,4 @@ Outputs in state/: offline.json, labels/, model.pt, cluster.json, recommend.json
 
 See sources.json for public repositories and exact pins. knowledge.py --fetch obtains their source trees, not external datasets linked by their READMEs. knowledge.py verifies pins, records a file inventory, extracts CATune rule versions with the Python AST and indexes available GPTuner MySQL notes. CATune's rule lists target PostgreSQL and contain alternative policies; none are blindly enforced on MySQL. BenchBase supplies training templates. MCTuner, KnobsTuningEA, Andromeda and DiagTune are reference corpora for comparison, not executable dependencies. Each upstream retains its own license.
 
-This prototype uses template text, not plans or ground-truth sensitivity labels. It does not claim throughput gains, generalization to arbitrary SQL or PostgreSQL support. Validate configurations on an isolated instance before any deployment.
+The encoder uses template text with weak labels. The online council additionally reads estimates and measured feedback. It does not claim throughput gains, generalization to arbitrary SQL or PostgreSQL support. Validate configurations on an isolated instance before any deployment.
