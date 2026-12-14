@@ -1,0 +1,7 @@
+sources/
+state/
+__pycache__/
+*.pyc
+*.env
+.venv/
+*.tgz
