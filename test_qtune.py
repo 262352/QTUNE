@@ -63,12 +63,13 @@ class Tests(unittest.TestCase):
     def test_feedback(self):
         from feedback import feedback
         def row(i,n,v):
-            return dict(id=i,calls=n,ps=n*v*10**6)
+            return dict(id=i,calls=n,ps=n*v*10**9)
         before=[row("a",30,10),row("b",30,20),row("c",30,30)]
         after=[row("a",60,8),row("b",25,24),row("d",5,4)]
         x=feedback(after,before)
         self.assertEqual([q["state"] for q in x.values()],["faster","slower","unknown","unknown"])
         self.assertEqual(x["b"]["extra_ms"],100)
+        self.assertEqual(x["b"]["mean_ms"],24)
         self.assertGreater(x["b"]["priority"],x["b"]["time_fraction"])
 
     def test_interval(self):

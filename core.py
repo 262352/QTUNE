@@ -44,6 +44,8 @@ def workload():
     items = {}
     for row in rows:
         s = " ".join(row[0].lower().replace(chr(96), "").split())
+        if s.startswith("insert into ") and s.endswith(" values (...) /* , ... */"):
+            s = s.removesuffix(" /* , ... */")
         if not re.match(r"^(select|insert|update|delete) ", s):
             continue
         if not re.search(r"\b(?:from|update|into)\s+(?:"+"|".join(TABLES)+r")\b", s):
@@ -67,6 +69,9 @@ def load_work(path):
     return rows
 
 
+class ModelUnavailable(RuntimeError):
+    pass
+
 def ask(task, data):
     env = {}
     if os.getenv("QTUNE_ENV"):
@@ -85,23 +90,46 @@ def ask(task, data):
         payload["thinking"]={"type":"disabled"}
     config = 'header = "Content-Type: application/json"\nheader = "Authorization: Bearer '+key+'"\n'
     config += 'data-binary = '+json.dumps(json.dumps(payload))+'\n'
-    for attempt in range(3):
+    trace=Path(os.environ.get("QTUNE_TRACE",STATE))
+    for attempt in range(6):
+        status=None
+        exit_code=None
+        reason='timeout'
+        finish=None
         try:
-            p = subprocess.run(["curl","-q","-fsS","--max-time","105","--connect-timeout","12",
-                                "--config","-","https://api.deepseek.com/chat/completions"],
+            p = subprocess.run(["curl","-q","-sS","--max-time","105","--connect-timeout","12",
+                                "-w","\n%{http_code}","--config","-","https://api.deepseek.com/chat/completions"],
                                input=config,capture_output=True,text=True,timeout=110)
-            response=json.loads(p.stdout)
+            exit_code=p.returncode
+            body,_,code=p.stdout.rpartition("\n")
+            status=int(code) if code.isdigit() else 0
+            if exit_code or status!=200:
+                reason="transport" if exit_code else "http"
+                raise ValueError(reason)
+            reason='response_format'
+            response=json.loads(body)
             if os.getenv("QTUNE_USAGE"):
                 usage=response.get("usage",{})
                 with (STATE/"api-usage.jsonl").open("a") as log:
                     log.write(json.dumps(dict(timestamp=time.time(),model=model,usage=usage))+"\n")
-            obj = json.loads(response["choices"][0]["message"]["content"])
-            if not isinstance(obj,dict):
-                raise ValueError("expected JSON object")
+            choice=response["choices"][0]
+            finish=choice.get("finish_reason")
+            reason="truncated" if finish=="length" else "model_json"
+            obj=json.loads(choice["message"]["content"])
+            if not isinstance(obj,dict):raise ValueError('object required')
             return obj
-        except (ValueError,KeyError,IndexError,TypeError,subprocess.TimeoutExpired):
-            time.sleep(2**attempt)
-    raise RuntimeError("DeepSeek request failed or returned incomplete JSON. Check credentials/model/network.")
+        except (ValueError,KeyError,IndexError,TypeError,AttributeError,subprocess.TimeoutExpired):
+            event=dict(timestamp=time.time(),attempt=attempt+1,status=status,curl=exit_code,reason=reason,
+                       role=data.get('role') if isinstance(data,dict) else None,
+                       request_bytes=len(config),finish=finish if finish in ('length','stop') else None)
+            with (trace/'request-errors.jsonl').open('a') as log:
+                log.write(json.dumps(event)+"\n")
+            if status in (400,401,402,403,404,413,422) or attempt==5:break
+            if finish=='length':
+                payload['max_tokens']=8192
+                config=config.split('data-binary = ')[0]+'data-binary = '+json.dumps(json.dumps(payload))+'\n'
+            time.sleep(2**(attempt+1))
+    raise ModelUnavailable(f"DeepSeek {reason} HTTP {status}, curl {exit_code}. See request-errors.jsonl")
 
 
 def catalog():

@@ -31,17 +31,17 @@ def cpu():
     return int(dict(line.split() for line in Path("/sys/fs/cgroup/cpu.stat").read_text().splitlines())["usage_usec"])
 
 
-def measure(wrapper,seconds,path):
+def measure(wrapper,seconds,path,collector=workload):
     s=snapshot()
     if s["status"].get("Threads_connected",2)>1:
         raise RuntimeError("Benchmark requires an isolated MySQL instance")
-    before=workload()
+    before=collector()
     t=time.monotonic()
     used=cpu()
     subprocess.run([sys.executable,wrapper,str(seconds),str(path)],check=True,timeout=seconds+180)
     elapsed=time.monotonic()-t
     cores=(cpu()-used)/1e6/elapsed
-    rows=interval(before,workload())
+    rows=interval(before,collector())
     end=snapshot()
     if end["current"]!=s["current"] or end["status"]["Uptime"]<s["status"]["Uptime"]:
         raise RuntimeError("External changes detected")
@@ -59,7 +59,7 @@ def feedback(current,reference):
     total=sum(r["ps"] for r in current) or 1
     result={}
     def mean(row):
-        return row["ps"]/row["calls"]/1e6 if row and row["calls"] else None
+        return row["ps"]/row["calls"]/1e9 if row and row["calls"] else None
     for key in sorted(set(old)|set(new)):
         a,b=old.get(key,{}),new.get(key,{})
         x,y=mean(a),mean(b)
@@ -72,7 +72,7 @@ def feedback(current,reference):
         extra=max(0,(y-x)*b["calls"]) if state=="slower" else 0
         result[key]=dict(state=state,change_pct=pct,baseline_ms=x,mean_ms=y,calls=b.get("calls",0),
                          reference_calls=a.get("calls",0),time_fraction=round(share,6),
-                         extra_ms=round(extra,3),priority=round(share+extra*1e6/total,7),
+                         extra_ms=round(extra,3),priority=round(share+extra*1e9/total,7),
                          **{k:b.get(k,0) for k in COUNTERS[2:]})
     return result
 

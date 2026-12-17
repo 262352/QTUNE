@@ -72,6 +72,7 @@ def snapshot():
     poll="Innodb_log_waits Innodb_buffer_pool_pages_free Innodb_buffer_pool_pages_total Innodb_buffer_pool_reads Innodb_buffer_pool_read_requests Innodb_buffer_pool_wait_free Innodb_os_log_written Binlog_cache_disk_use Max_used_connections Threads_connected Uptime Innodb_buffer_pool_pages_dirty Innodb_row_lock_time Innodb_row_lock_waits Innodb_data_reads Innodb_data_writes"
     info=dict(system=sys,disks=disks,data=str(db),redo=str(redo),tmp=list(map(str,tmp)),version=conf["version"],
               db_bounds=raw,current=now,connections=int(conf["max_connections"]),
+              pool_chunk=int(conf["innodb_buffer_pool_chunk_size"]),
               pool_step=int(conf["innodb_buffer_pool_chunk_size"])*int(conf["innodb_buffer_pool_instances"]),
               status={k:status[k] for k in poll.split() if k in status})
     return info
@@ -100,15 +101,15 @@ def plan(s, reserve=.25, fanout=2, temp_per_session=None):
     for k,factor in mult.items():
         bounds[k][1]=min(bounds[k][1],base[k]+extra//factor)
     bounds[REDO][1]=min(bounds[REDO][1],base[REDO]+redo_room)
-    bounds[IO][1]=min(bounds[IO][1],base[IO])
-    bounds[IOM][1]=min(bounds[IOM][1],base[IOM])
+    bounds[IO][1]=min(bounds[IO][1],s.get('io_limits',base)[IO])
+    bounds[IOM][1]=min(bounds[IOM][1],s.get('io_limits',base)[IOM])
     steps={POOL:s["pool_step"],REDO:1024*1024,SORT:128,JOIN:128,READ:4096,BIN:4096}
     for k,step in steps.items():
         lo,hi=bounds[k]
         bounds[k]=[((lo+step-1)//step)*step,hi//step*step]
     return dict(bounds=bounds,steps=steps,memory_growth=extra,possible_session_bytes=session,
                 temp_reserve_per_volume=temp*n,redo_growth=redo_room,multipliers=mult,
-                reserve=reserve,fanout=fanout,io_policy="No upward IOPS tuning without measured device capacity")
+                reserve=reserve,fanout=fanout,io_policy="Configured bounds, not measured device throughput")
 
 
 def validate(c,s,p):
@@ -127,6 +128,6 @@ def validate(c,s,p):
     for a,b in RULES:
         if c[a]>c[b]:
             raise ValueError(a+" > "+b)
-    if any(c[k]>s["current"][k] for k in (IO,IOM)):
+    if any(c[k]>s.get("io_limits",s["current"])[k] for k in (IO,IOM)):
         raise ValueError("Uncalibrated IOPS")
     return cost
