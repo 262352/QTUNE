@@ -44,21 +44,14 @@ def exchange(ask,prefix,names,shared,base,seen,validate):
                   inspect=assignments[name],assigned_claim=shared['diagnoses'][peer],signals_for_review=signals,peer_candidates=targets,
                   required_output=dict(assessment='review assigned claim against measurements',
                       interaction='effects across query, commit and resource use',
-                      pick='array of compatible candidate IDs from any experts',revise={},risk='countereffect',
-                      arguments=[dict(target='candidate ID',step='one-based integer',
-                      relation='support, attack or uncertain',metric='signals_for_review key',
-                      reason='observation and implication for this link')]))
+                      pick='array of compatible candidate IDs from any experts',revise={},risk='countereffect'))
         errors=[]
         prior=dict(peer=peer,inspect=assignments[name],pick=[],arguments=[])
         for _ in range(3):
             r=ask(prefix,task)
             try:
-                if not all(isinstance(r.get(k),str) and r[k].strip() for k in ('assessment','interaction','risk')):
-                    raise ValueError('supply assessment, interaction and risk')
-                prior=dict(peer=peer,inspect=assignments[name],pick=[],arguments=[],**{k:r[k][:1000] for k in ('assessment','interaction','risk')})
-                for item in (r.get('arguments') if isinstance(r.get('arguments'),list) else []):
-                    try:prior['arguments'].extend(parse_review(dict(arguments=[item]),pool,signals))
-                    except ValueError as err:errors.append(str(err))
+                prior=dict(peer=peer,inspect=assignments[name],pick=[],arguments=[],
+                    **{k:str(r.get(k) or '')[:450] for k in ('assessment','interaction','risk')})
                 picks=r.get('pick')
                 revise=r.get('revise') or {}
                 if picks==[] and not revise:return name,dict(prior,errors=errors)
@@ -115,17 +108,18 @@ def graph(pool,args,decision,reviews):
         obs='metric:'+a['metric']
         nodes[obs]=dict(kind='observation',value=a['observed'])
         edges.append([obs,'evidence_for',key])
-        edges.append(['bundle:'+a['expert'],'argues',key])
+        reviewer='expert:'+a['expert']
+        nodes[reviewer]=dict(kind='expert',name=a['expert'])
+        edges.append([reviewer,'argues',key])
+        edges.append([key,'reviews_after_selection','final'])
         edges.append([key,a['relation'],f"{a['target']}:{a['step']}"])
     nodes['final']=dict(kind='decision',settings=decision['proposal'],comparison=decision.get('comparison'))
     for k in decision['pick']:edges.append([k,'selected','final'])
     for k in decision.get('basis',[]):edges.append([k,'cited','final'])
     for k in decision.get('responses',{}):edges.append(['final','addresses',k])
-    prev='final'
     for i,step in enumerate(decision.get('chain',[]),1):
         target=f'final:{i}'
         nodes[target]=dict(kind='hypothesis',claim=step)
-        edges.append([prev,'predicts',target])
-        prev=target
+        edges.append(['final','predicts',target])
     examined={a['target'] for a in args.values()}
     return dict(nodes=nodes,edges=edges,unreviewed=sorted(set(pool)-examined))

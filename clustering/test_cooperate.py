@@ -40,14 +40,15 @@ class TestCooperation(unittest.TestCase):
         bounds={k:[1,10,1] for k in initial}
         def fake(p,t):
             role=t['role']
-            if role=='coordinator':
-                self.assertEqual(set(t['diagnoses']),{'A','B','transaction','resource'})
-                return dict(pick=['A-1','transaction-1','resource-1'],basis=list(t['arguments']),
-                    responses={k:'addressed' for k in t['arguments']},evidence='waits',comparison='joint',
-                    chain=['commit down','TPS up'],risk='noise')
+            self.assertNotEqual(role,'coordinator')
+            if role=='analyst':
+                metric=next(iter(t['signals']))
+                return dict(paths=[dict(knobs=list(t['selected']),metrics=[[metric,'down']],mechanism='cost',
+                            condition='if saturated',tps='up',why='less contention')],
+                    arguments=[dict(target='A-1',step=1,metric=metric,relation='uncertain',reason='check')])
             if role=='reviewer':
                 self.assertNotEqual(t['expert'],t['assigned_peer'])
-                return dict(pick=['A-1','transaction-1'],assessment='peer',interaction='compatible',risk='noise',
+                return dict(pick=['A-1','transaction-1','resource-1'],assessment='peer',interaction='compatible',risk='noise',
                     arguments=[dict(target=k,step=1,metric=next(iter(t['signals_for_review'])),
                     relation='uncertain',reason='check') for k in t['peer_candidates']])
             self.assertNotIn('reports',t)
@@ -62,11 +63,12 @@ class TestCooperation(unittest.TestCase):
         self.assertEqual(len(r['options']['pool']),4)
         self.assertIn('sort_buffer_size',r['options']['conflicts'])
         self.assertEqual(len(r['discussion']),4)
-        self.assertEqual(h[-1]['joint_chain'],['commit down','TPS up'])
+        self.assertTrue(h[-1]['joint_chain'])
         self.assertEqual(len(r['selected']),3)
         self.assertIn('final',r['argument_graph']['nodes'])
-        self.assertTrue(all(len(x['pick'])==2 for x in r['discussion'].values()))
-        self.assertEqual(len(r['decision']['basis']),4)
+        self.assertTrue(all(len(x['pick'])==3 for x in r['discussion'].values()))
+        self.assertEqual(len(r['annotations']),4)
+        self.assertFalse(r['impact_dag']['unexplained'])
         self.assertTrue(all(a in r['argument_graph']['nodes'] and b in r['argument_graph']['nodes'] for a,_,b in r['argument_graph']['edges']))
         self.assertIn('A-B',r['links'])
 

@@ -6,9 +6,11 @@ from interaction import build,compact
 from layers import context,budget
 from opportunities import RULES,family,eligible,history_state,normalize,candidates,choose,outcomes
 from formal import STATIC
-from discussion import SCHEMA,bundle,path,request_format
+from discussion import request_format
+from ballot import elect
+from impact import explain,dag
 import trial
-from argument_graph import exchange,index_reviews,resolve,graph as decision_graph,anchors
+from argument_graph import exchange,index_reviews,graph as decision_graph,anchors
 from proposal_fit import digest,identify,fit
 from core import ROOT, STATE, SRC, ask, sql, save, KNOBS, public_templates
 from resources import plan,validate,POOL,REDO,TMP,IO,IOM,SESSION,snapshot
@@ -219,7 +221,11 @@ def council(src,ids,groups,stats,obs,s,bounds,prefix,h,prev):
                     if not isinstance(opt,dict):raise ValueError('chain entry must be an object')
                     if not opt.get('chain') and isinstance(opt.get('prediction'),str):
                         opt=dict(opt,chain=[opt['prediction']])
-                    steps=path(opt)
+                    steps=opt.get('chain')
+                    if not isinstance(steps,list) or not steps or not all(isinstance(t,str) and t.strip() for t in steps):
+                        steps=['local effect unresolved']
+                    if not isinstance(opt.get('risk'),str) or not opt['risk'].strip():
+                        opt=dict(opt,risk='unknown')
                     opt=dict(opt,evidence=evidence,prediction=' -> '.join(steps))
                     original=opt.get('proposal')
                     opt=identify(opt,keys,ids,name,selected)
@@ -272,31 +278,17 @@ def council(src,ids,groups,stats,obs,s,bounds,prefix,h,prev):
                 previous_adoption=prev)
     shared['signals_for_review']=signals
     discussion=exchange(ask,prefix,sorted(all_reports),shared,base,seen,validate_config)
-    arguments=index_reviews(discussion)
     shared['signals_for_review']=anchors(shared)
-    plans={name:{k:v for k,v in r.items() if k in ('peer','pick','revise','assessment','interaction','risk')} for name,r in discussion.items()}
-    task=dict(shared,phase='decide',role='coordinator',arguments=arguments,peer_plans=plans,
-              required_output=dict(SCHEMA,basis='array of argument IDs',responses='object: argument ID to answer'))
-
-    errors=[];picked=[];delta={};veto={}
-    verdict={}
-    for _ in range(3):
-        if not pool:break
-        r=ask(prefix,task)
-        if r.get('pick')==[] and isinstance(r.get('evidence'),str) and r['evidence'].strip():
-            veto=dict.fromkeys(pool,r['evidence'])
-            break
-        try:
-            candidate=bundle(r,pool,base,seen,validate_config)
-            verdict=dict(candidate,**resolve(r,candidate['pick'],arguments))
-            picked,delta=verdict['pick'],verdict['proposal']
-            break
-        except ValueError as e:
-            errors.append(str(e))
-            task['correction']=dict(reason=str(e),choose_from=list(pool))
-    if not delta:verdict['stopped']='no supported non-vetoed candidate; inspect blocked diagnostics'
-    verdict['missing_diagnoses']=missing
-    verdict.update(incumbent_round=ref['round'],incumbent_tps=ref['metrics']['tps'],proposal=delta,pick=picked,rejected=errors,veto=veto)
+    election,verdict=elect(ask,shared,discussion,base)
+    picked=verdict['pick']
+    verdict.update(incumbent_round=ref['round'],incumbent_tps=ref['metrics']['tps'],missing_diagnoses=missing)
+    if picked:
+        impact,annotations=explain(ask,verdict,shared,discussion,base,bounds,seen,validate_config,ref['signals'])
+    else:
+        impact,annotations={},{}
+    arguments=index_reviews(discussion)
+    delta=verdict['proposal']
+    if delta:validate_config(base|delta)
     choices=[dict(pool[k],metric=metric,reference_value=ref.get('signals',{}).get(metric))
              for k in picked for metric in sorted({m for _,m in pool[k]['targets']})]
     h[-1]['choices']=choices
@@ -307,6 +299,6 @@ def council(src,ids,groups,stats,obs,s,bounds,prefix,h,prev):
             applied=[{k:delta[k] for k in pool[i]['proposal']} for i in picked if name in pool[i]['support']],
             blocked=r['blocked'])
     h[-1]['contributors']=[n for n,v in adopted.items() if v['applied']]
-    return dict(argument_graph=decision_graph(pool,arguments,verdict,discussion),discussion=discussion,diagnoses=diagnoses,reports=reports,links=links,transaction=tx,resource=resource,transaction_budget=stages,
+    return dict(election=election,impact_dag=impact,annotations=annotations,argument_graph=decision_graph(pool,arguments,verdict,discussion),discussion=discussion,diagnoses=diagnoses,reports=reports,links=links,transaction=tx,resource=resource,transaction_budget=stages,
         options=dict(pool=pool,conflicts=conflicts),adoption=adopted,decision=verdict,
         feedback=past,selected=delta,graph=graph,graph_ms=round(graph_ms,3))

@@ -140,9 +140,16 @@ def council(data,groups,ids,prefix,stats,s,history,obs,prev,extend=None):
 
 def usage(start):
     rows=[json.loads(x) for x in (STATE/'api-usage.jsonl').read_text().splitlines() if x.strip()]
-    rows=[r['usage'] for r in rows if r['timestamp']>=start]
+    rows=[r for r in rows if r['timestamp']>=start]
+    phases={}
+    for r in rows:
+        v=phases.setdefault(r.get('phase') or 'other',dict(calls=0,hit=0,miss=0,completion=0))
+        v['calls']+=1
+        for k,f in [('hit','prompt_cache_hit_tokens'),('miss','prompt_cache_miss_tokens'),('completion','completion_tokens')]:
+            v[k]+=r['usage'].get(f,0)
+    rows=[r['usage'] for r in rows]
     a={k:sum(r.get(k,0) for r in rows) for k in ('prompt_tokens','completion_tokens','prompt_cache_hit_tokens','prompt_cache_miss_tokens')}
-    return dict(a,calls=len(rows),hit_pct=round(100*a['prompt_cache_hit_tokens']/max(1,a['prompt_tokens']),2))
+    return dict(a,phases=phases,calls=len(rows),hit_pct=round(100*a['prompt_cache_hit_tokens']/max(1,a['prompt_tokens']),2))
 
 def run(args):
     start=time.time()

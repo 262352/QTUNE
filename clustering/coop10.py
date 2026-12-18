@@ -215,7 +215,7 @@ def run(twitter=False,rounds=10,resume=None):
         save(out/'original.json',before)
         verify(out)
         shutil.copy2(OLD,out/'before.cnf')
-        save(out/'protocol.json',dict(stages=["evidence_and_chains","peer_bundles_with_evidence","joint_chain_selection"],warmup=30,measure=120,workers=10,workload=os.environ['QTUNE_BENCHMARK'],
+        save(out/'protocol.json',dict(stages=["independent_proposals","peer_bundles","balanced_rank","post_selection_impact"],warmup=30,measure=120,workers=10,workload=os.environ['QTUNE_BENCHMARK'],
              scale=int(doc.findtext('scalefactor')),weights=doc.findtext('works/work/weights'),objective='TPS',rounds=rounds,
              xml_sha256=hashlib.sha256(config.read_bytes()).hexdigest(),started=start))
     def stop(*a):raise KeyboardInterrupt

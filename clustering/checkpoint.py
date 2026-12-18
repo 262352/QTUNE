@@ -7,6 +7,14 @@ def compact_task(t,short=False):
     if not isinstance(t,dict) or 'phase' not in t:return t
     t=dict(t)
     t['length_limit']='Concise English JSON. Keep each claim short. Use the required schema for this phase.'
+    if t['phase'] in ('impact','rank'):return t
+    for key in ('allowed_knobs','contributors_history','blocked','previous_adoption'):
+        t.pop(key,None)
+    if t.get('measured_config')==t.get('incumbent'):t.pop('measured_config',None)
+    elif 'measured_config' in t:
+        t['measured_delta']={k:v for k,v in t.pop('measured_config').items() if v!=t['incumbent'][k]}
+    if 'io' in t:
+        t['io']={k:v for k,v in t['io'].items() if k not in ('start','tails')}
     if 'incumbent_signals' in t:
         ref=t.pop('incumbent_signals')
         if t['incumbent_round']!=t['measured_round']:
@@ -14,7 +22,7 @@ def compact_task(t,short=False):
     if 'history' in t:
         rows=t['history']
         t['history']=[r for r in rows[:-8] if r[-1]]+rows[-8:]
-    if t['phase'] in ('decide','discuss'):
+    if t['phase']=='discuss':
         # Evidence is shared by all chains from one expert and already in diagnoses.
         def chain(o):
             return {k:v for k,v in o.items() if k in ('expert','proposal','focus','metric','observed','chain','risk','limitation','support','requested')}
@@ -26,7 +34,10 @@ def compact_task(t,short=False):
             t.pop(k,None)
         if 'peer_plans' in t:
             t['peer_plans']={k:{f:v for f,v in r.items() if f in ('pick','revise','interaction')} for k,r in t['peer_plans'].items()}
-    return t
+    # Identical observations precede role-specific fields to extend provider prefix reuse.
+    late=('role','expert','signals','queries','query_ids','previous','assigned_peer','assigned_claim',
+          'peer_candidates','inspect','tool_result','correction','required_output')
+    return {**{k:t[k] for k in sorted(t) if k not in late},**{k:t[k] for k in late if k in t}}
 
 def cached_council(out,i,module,args):
     file=out/'inflight.json'

@@ -4,9 +4,13 @@ The production entry point is coop10.py. It targets an isolated MySQL instance o
 
 ## Evidence and hypotheses
 
-Query clusters, transaction and resource specialists propose feasible changes with a locally observable prediction. Each reviewer responds to a rotating peer and submits a configuration using any compatible candidates. The coordinator receives reviewed settings, alternatives and objections and can revise the selected values. Neither the number of settings nor the number of votes determines selection. Only the final plan needs a workload impact chain.
+Query clusters, transaction and resource specialists propose local changes. The first discussion exchanges diagnoses and constructs executable plans. An incomplete explanation does not disqualify a plan. The active runner has no coordinator model. It deduplicates peer configurations and asks experts to rank anonymous plans when more than one exists. Each layer contributes its mean Borda score. Round-seeded tie handling and the original ballots are recorded. A single plan needs no ballot. When ranking calls fail, existing endorsements are aggregated by layer.
 
-The argument graph is an independent adaptation of the support and attack idea in [ARGORA](https://arxiv.org/abs/2601.21533). There is no imported ARGORA code, quantitative semantics or counterfactual scoring. Measured metrics anchor claims. The graph records cited objections, responses and unresolved links. An edge records a stated argument or prediction, not a causal estimate. A measured outcome belongs to the whole configuration relative to the incumbent.
+After selection, experts annotate claims with measured support, attack or uncertainty. Two different layers must propose the same feasible refinement without changing knob membership or direction. Competing revisions retain the original. Accepted revisions receive a locked final review. NetworkX checks the predicted impact DAG. Missing paths are explicitly marked unexplained. The separate evidence graph can include disagreements. Neither graph proves causal identification.
+
+The read-only round_store.learning_event(out, measured_round) interface joins graph predictions to the actual bundle outcome and reference. No learning agent is run. Phase-specific usage in history.json tracks hit, miss and completion tokens. Short ranking and evidence requests omit the full knob catalog.
+
+The argument graph is an independent adaptation of the support and attack idea in [ARGORA](https://arxiv.org/abs/2601.21533). There is no imported ARGORA code, quantitative semantics or counterfactual scoring. Measured metrics anchor claims. The graph records objections and unresolved links. An edge records a stated argument or prediction, not a causal estimate. A measured outcome belongs to the whole configuration relative to the incumbent.
 
 ## Results
 

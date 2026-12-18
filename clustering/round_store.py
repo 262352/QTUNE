@@ -46,4 +46,18 @@ def link_outcome(out,i,h):
         actual=h['metrics'],changes=h['trial'],diagnostics=h['outcome'])
     link=['final','evaluated_as','outcome']
     if link not in g['edges']:g['edges'].append(link)
+    impact=record.get('impact_dag',{})
+    for node in impact.get('nodes',{}).values():
+        if node['kind']=='metric':node['actual']=h['signals'].get(node['metric'])
+        if node['kind']=='objective':node['actual']=h['metrics']['tps']
     put(out,name,record)
+
+def learning_event(out,measured_round):
+    """Read-only handoff. No fitting, retrieval or decisions."""
+    if measured_round<1:raise ValueError('no intervention for baseline')
+    d=read(out,f'{measured_round-1}-decision.json')
+    g=d.get('argument_graph',{})
+    if 'outcome' not in g.get('nodes',{}):return None
+    return dict(version=1,round=measured_round,configuration=d['selected'],
+        evidence=g,impact=d['impact_dag'],outcome=g['nodes']['outcome'],
+        incumbent_round=d['decision']['incumbent_round'])
