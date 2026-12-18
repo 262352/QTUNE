@@ -10,6 +10,7 @@ from discussion import request_format
 from ballot import elect
 from impact import explain,dag
 import trial
+import stage_tables as stage
 from argument_graph import exchange,index_reviews,graph as decision_graph,anchors
 from proposal_fit import digest,identify,fit
 from core import ROOT, STATE, SRC, ask, sql, save, KNOBS, public_templates
@@ -140,6 +141,9 @@ def collect_signals(obs,groups):
     add('',costs)
     add('counter.',obs['counters'])
     add('pages.',obs['pages'])
+    total=obs['pages'].get('Innodb_buffer_pool_pages_total')
+    dirty=obs['pages'].get('Innodb_buffer_pool_pages_dirty')
+    if total and dirty is not None:signals['io.dirty_fraction']=round(dirty/total,6)
     io=obs.get('io',{})
     add('io.',{k:v for k,v in io.items() if k not in ('tails','start','window_s')})
     commits=signals.get('commits',0)
@@ -147,6 +151,9 @@ def collect_signals(obs,groups):
         for k,v in list(signals.items()):
             if k.startswith('io.files.') and k.endswith('.writes'):
                 signals[k+'_per_commit']=round(v/commits,5)
+    age=signals.get('io.end.checkpoint_age_bytes')
+    capacity=obs.get('config',{}).get(REDO)
+    if capacity and age is not None:signals['io.checkpoint_fraction']=round(age/capacity,6)
     add('commit.',io.get('tails',{}).get('commit',{}))
     for row in obs.get('rows',[]):
         k=row['id']
@@ -182,6 +189,8 @@ def council(src,ids,groups,stats,obs,s,bounds,prefix,h,prev):
                   incumbent_budget=ref.get('budget',{}),io={k:v for k,v in measured.items() if k!='tails'},commit_tail=tails.get('commit'),
                   trials_by_knob=dict(uses),losses_by_knob=dict(losses),joint_feedback=past[-8:])
     common['last_trial']=dict(chain=h[-2].get('joint_chain',[]),actual=h[-1].get('outcome',[])) if len(h)>1 else {}
+    common['stage_costs']=h[-1].get('last_measured_costs') or stage.stage_costs(ref.get('signals',{}),signals)
+    common['last_stage_feedback']=h[-1].get('stage_feedback',{})
     common['incumbent_signals']=ref.get('signals',{})
     common['execution_costs']={k:v for k,v in signals.items() if k.endswith('writes_per_commit') or k in ('commit_ms','sql_ms_per_commit','row_lock_ms_per_commit')}
     common.update(memory_growth_bytes=plan(s)['memory_growth'],pool_chunk=s.get('pool_chunk'),
@@ -195,6 +204,10 @@ def council(src,ids,groups,stats,obs,s,bounds,prefix,h,prev):
         selected={k:v for k,v in selected.items() if k not in ('tps','commits') and not k.endswith('.samples')}
         task=dict(common,phase="diagnose",role=role,required_output=request_format(role),expert=name,allowed_knobs=allowed,signals=selected,
                   previous=prev.get(name),query_ids={k:ids[k] for k in keys},**extra)
+        inventory=stage.routes(bounds,base,h,role)
+        task['inspect_by_mechanism']=inventory
+        task['recent_interventions']=[r['trial'] for r in h[-4:] if r['trial']]
+        task['own_feedback']=[x for x in h[-1].get('stage_feedback',{}).get(role,[]) if x['expert']==name]
         trace=[]; rejected=[]; found=[]; blocked=None; diag=None
         for attempt in range(3):
             r=ask(prefix,task)
@@ -215,6 +228,10 @@ def council(src,ids,groups,stats,obs,s,bounds,prefix,h,prev):
             diag=dict(evidence=evidence)
             if not opts:
                 blocked=evidence
+                if attempt==0 and inventory:
+                    task['correction']=dict(previous=evidence[-260:],check_alternatives=inventory,
+                        instruction='Inspect a different work or coordination mechanism. A cheap or stable operation can still have reducible cost. A missing direct counter does not rule out a testable indirect hypothesis. Do not fabricate actions. Explain a genuine abstention.')
+                    continue
                 break
             for opt in opts:
                 try:
@@ -226,7 +243,7 @@ def council(src,ids,groups,stats,obs,s,bounds,prefix,h,prev):
                         steps=['local effect unresolved']
                     if not isinstance(opt.get('risk'),str) or not opt['risk'].strip():
                         opt=dict(opt,risk='unknown')
-                    opt=dict(opt,evidence=evidence,prediction=' -> '.join(steps))
+                    opt=dict(opt,evidence=opt.get('why') or evidence,prediction=' -> '.join(steps))
                     original=opt.get('proposal')
                     opt=identify(opt,keys,ids,name,selected)
                     opt['proposal']=fit(original,base,bounds,s.get('pool_chunk'))
@@ -235,6 +252,8 @@ def council(src,ids,groups,stats,obs,s,bounds,prefix,h,prev):
                         o['requested']=original
                         o['adjusted']=opt['proposal']
                     o['chain']=steps
+                    o['direction']=opt.get('direction') if opt.get('direction') in ('up','down') else 'unknown'
+                    o['mechanism']=str(opt.get('mechanism') or '')[:150]
 
                     if 'innodb_adaptive_hash_index_parts' in o['proposal'] and not measured.get('hash_latch_wait_ms'):
                         o.update(limitation='No measured hash latch waits')
@@ -245,10 +264,14 @@ def council(src,ids,groups,stats,obs,s,bounds,prefix,h,prev):
                             o['limitation']='No verified plan change'
                     if any(o['proposal']==x['proposal'] for x in found):continue
                     found.append(o)
-                except ValueError as e:rejected.append(str(e))
+                except ValueError as e:
+                    msg=str(e)
+                    if isinstance(opt,dict) and isinstance(opt.get('proposal'),dict):
+                        msg+=' '+str({k:(v,base[k]) for k,v in opt['proposal'].items() if k in base})[:280]
+                    rejected.append(msg)
             if found:break
-            task['correction']=dict(errors=rejected[-3:],query_ids=keys,
-                 instruction='Correct the proposal using exact IDs, bounds and dependencies. If infeasible report what prevents adjustment.')
+            task['correction']=dict(errors=rejected[-5:],query_ids=keys,unmeasured={k:base[k] for group in inventory.values() for k in group if not uses[k]},
+                 instruction='Compare (requested,incumbent) pairs. Switch mechanism after repeats. Use exact IDs, bounds and dependencies. If infeasible report what prevents adjustment.')
             if blocked and attempt:break
         return dict(**(found[0] if found else dict(proposal={},evidence=blocked or 'no valid candidate')),
                     diagnosis=diag,opportunities=found,tools=trace,rejected=rejected,blocked=None if found else blocked or 'invalid output')
@@ -268,7 +291,13 @@ def council(src,ids,groups,stats,obs,s,bounds,prefix,h,prev):
     all_reports={**reports,'transaction':tx,'resource':resource}
     diagnoses={k:v['diagnosis'] for k,v in all_reports.items()}
     missing=[k for k,v in diagnoses.items() if v is None]
+    h[-1]['proposal_reference']=ref['round']
+    h[-1]['reserve']=stage.reserve(all_reports)
+    reopened=stage.recover(h,ref,all_reports,seen,validate_config)
     pool=candidates(all_reports,h)
+    h[-1]['proposed_keys']=sorted({k for v in pool.values() for k in v['proposal']})
+    rows=stage.tables(all_reports,pool)
+    table_ids={k:list(dict.fromkeys(x['id'] for x in items if x['id'])) for k,items in rows.items()}
     conflicts={}
     for label,item in pool.items():
         for k,v in item['proposal'].items():conflicts.setdefault(k,{})[label]=v
@@ -276,10 +305,12 @@ def council(src,ids,groups,stats,obs,s,bounds,prefix,h,prev):
     shared=dict(common,**common_costs,diagnoses=diagnoses,candidates=pool,conflicts=conflicts,links=links,
                 blocked={k:v['blocked'] for k,v in all_reports.items() if v['blocked']},
                 previous_adoption=prev)
+    shared['opportunity_tables']=table_ids
     shared['signals_for_review']=signals
     discussion=exchange(ask,prefix,sorted(all_reports),shared,base,seen,validate_config)
     shared['signals_for_review']=anchors(shared)
-    election,verdict=elect(ask,shared,discussion,base)
+    shared['stage_rows']=rows
+    election,verdict=elect(ask,shared,discussion,base,seen,validate_config)
     picked=verdict['pick']
     verdict.update(incumbent_round=ref['round'],incumbent_tps=ref['metrics']['tps'],missing_diagnoses=missing)
     if picked:
@@ -299,6 +330,7 @@ def council(src,ids,groups,stats,obs,s,bounds,prefix,h,prev):
             applied=[{k:delta[k] for k in pool[i]['proposal']} for i in picked if name in pool[i]['support']],
             blocked=r['blocked'])
     h[-1]['contributors']=[n for n,v in adopted.items() if v['applied']]
-    return dict(election=election,impact_dag=impact,annotations=annotations,argument_graph=decision_graph(pool,arguments,verdict,discussion),discussion=discussion,diagnoses=diagnoses,reports=reports,links=links,transaction=tx,resource=resource,transaction_budget=stages,
+    return dict(stage_tables=rows,reopened=reopened,reference_signals=ref['signals'],
+        election=election,impact_dag=impact,annotations=annotations,argument_graph=decision_graph(pool,arguments,verdict,discussion),discussion=discussion,diagnoses=diagnoses,reports=reports,links=links,transaction=tx,resource=resource,transaction_budget=stages,
         options=dict(pool=pool,conflicts=conflicts),adoption=adopted,decision=verdict,
         feedback=past,selected=delta,graph=graph,graph_ms=round(graph_ms,3))

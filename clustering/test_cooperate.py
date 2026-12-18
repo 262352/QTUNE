@@ -41,6 +41,8 @@ class TestCooperation(unittest.TestCase):
         def fake(p,t):
             role=t['role']
             self.assertNotEqual(role,'coordinator')
+            if role=='voter':
+                return dict(ranking=sorted(t['plans'],key=lambda k:-len(t['plans'][k]['settings'])))
             if role=='analyst':
                 metric=next(iter(t['signals']))
                 return dict(paths=[dict(knobs=list(t['selected']),metrics=[[metric,'down']],mechanism='cost',
@@ -61,6 +63,8 @@ class TestCooperation(unittest.TestCase):
         with patch('cooperate.ask',side_effect=fake),patch('cooperate.check'),patch('cooperate.plan',return_value={'memory_growth':1024}):
             r=council(src,{'a':'T','b':'T'},{'A':['a'],'B':['b']},stats,obs,s,bounds,'prefix',h,{})
         self.assertEqual(len(r['options']['pool']),4)
+        self.assertEqual([len(v) for v in r['stage_tables'].values()],[2,1,1])
+        self.assertGreater(len(r['election']['plans']),4)
         self.assertIn('sort_buffer_size',r['options']['conflicts'])
         self.assertEqual(len(r['discussion']),4)
         self.assertTrue(h[-1]['joint_chain'])

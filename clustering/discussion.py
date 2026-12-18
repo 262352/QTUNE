@@ -11,7 +11,8 @@ def request_format(role):
     return dict(evidence='cite measured costs in your scope, or explain why blocked',
         chains=[dict(focus='anonymous query ID for query role, else subsystem',
         metric='exact signals key',proposal='object mapping executable knob names to absolute integers',
-        prediction='expected metric and workload effect, concise hypothesis',
+        why='local observation and controllable cost for this option',direction='up, down or unknown for metric',
+        mechanism='short local work or wait mechanism',prediction='local effect under a stated condition',
         risk='possible countereffect')])
 
 def path(r):

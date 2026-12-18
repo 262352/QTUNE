@@ -15,6 +15,15 @@ def compact_task(t,short=False):
         t['measured_delta']={k:v for k,v in t.pop('measured_config').items() if v!=t['incumbent'][k]}
     if 'io' in t:
         t['io']={k:v for k,v in t['io'].items() if k not in ('start','tails')}
+    if t['phase']=='diagnose':
+        for k in ('trials_by_knob','losses_by_knob','last_stage_feedback'):
+            t.pop(k,None)
+        if t['role']=='query':
+            for k in ('io','counters','commit_tail','joint_feedback','last_trial'):
+                t.pop(k,None)
+            t['stage_costs']=t['stage_costs']['query']
+        elif t['role']=='transaction':
+            t.pop('pages',None)
     if 'incumbent_signals' in t:
         ref=t.pop('incumbent_signals')
         if t['incumbent_round']!=t['measured_round']:
@@ -25,7 +34,7 @@ def compact_task(t,short=False):
     if t['phase']=='discuss':
         # Evidence is shared by all chains from one expert and already in diagnoses.
         def chain(o):
-            return {k:v for k,v in o.items() if k in ('expert','proposal','focus','metric','observed','chain','risk','limitation','support','requested')}
+            return {k:v for k,v in o.items() if k in ('expert','proposal','focus','metric','observed','chain','risk','limitation','support','requested','evidence','direction','mechanism','reopened_from')}
         t['candidates']={k:dict(chain(o),other_chains=[chain(x) for x in o.get('other_chains',[])]) for k,o in t['candidates'].items()}
         for k in ('previous_adoption','contributors_history','trials_by_knob','losses_by_knob'):
             t.pop(k,None)
@@ -35,7 +44,7 @@ def compact_task(t,short=False):
         if 'peer_plans' in t:
             t['peer_plans']={k:{f:v for f,v in r.items() if f in ('pick','revise','interaction')} for k,r in t['peer_plans'].items()}
     # Identical observations precede role-specific fields to extend provider prefix reuse.
-    late=('role','expert','signals','queries','query_ids','previous','assigned_peer','assigned_claim',
+    late=('role','expert','inspect_by_mechanism','own_feedback','signals','queries','query_ids','previous','assigned_peer','assigned_claim',
           'peer_candidates','inspect','tool_result','correction','required_output')
     return {**{k:t[k] for k in sorted(t) if k not in late},**{k:t[k] for k in late if k in t}}
 
