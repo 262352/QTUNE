@@ -41,40 +41,36 @@ class TestCooperation(unittest.TestCase):
         def fake(p,t):
             role=t['role']
             self.assertNotEqual(role,'coordinator')
-            if role=='voter':
-                return dict(ranking=sorted(t['plans'],key=lambda k:-len(t['plans'][k]['settings'])))
-            if role=='analyst':
-                metric=next(iter(t['signals']))
-                return dict(paths=[dict(knobs=list(t['selected']),metrics=[[metric,'down']],mechanism='cost',
-                            condition='if saturated',tps='up',why='less contention')],
-                    arguments=[dict(target='A-1',step=1,metric=metric,relation='uncertain',reason='check')])
-            if role=='reviewer':
-                self.assertNotEqual(t['expert'],t['assigned_peer'])
-                return dict(pick=['A-1','transaction-1','resource-1'],assessment='peer',interaction='compatible',risk='noise',
-                    arguments=[dict(target=k,step=1,metric=next(iter(t['signals_for_review'])),
-                    relation='uncertain',reason='check') for k in t['peer_candidates']])
-            self.assertNotIn('reports',t)
+            if t['phase']=='nominate':
+                return dict(preferred=['query-1','resource-1'],alternative='concurrency-1')
+            if t['phase']=='refine':
+                return dict(reviews=[dict(branch='B1',action='extend',pick=['query-1','concurrency-1','resource-1'],reason='compatible')])
+            if t['phase']=='rank':
+                rank=sorted(t['plans'],key=lambda k:-len(t['plans'][k]['settings']))
+                return dict(ranking=rank,paths=[dict(knobs=list(initial),metrics=[['a.mean_ms','down']],mechanism='cost',
+                            condition='if saturated',tps='up',why='less contention')])
             self.assertEqual(set(t['allowed_knobs']),set(initial))
-            name=t['expert']
-            knob={'query':'sort_buffer_size','resource':'innodb_io_capacity','transaction':'innodb_spin_wait_delay'}[role]
-            diagnosis=dict(owner=role,metric=next(iter(t['signals'])),local='observed',alternative='compare',handoff='verify')
-            return dict(evidence='observed',chains=[dict(chain=['cost down','TPS up'],focus=name.lower(),proposal={knob:2 if name=='B' else 3},evidence='observed',
-                         metric=(name.lower()+'.mean_ms' if role=='query' else next(iter(t['signals']))),prediction='faster',risk='noise')])
+            if role=='query':
+                self.assertEqual(set(t['clusters']),{'A','B'})
+                return dict(coverage={'A':'sort','B':'sort'},evidence='time',
+                    chains=[dict(focus=i,proposal={'sort_buffer_size':v},metric=i+'.mean_ms',prediction='cost down') for i,v in [('a',2),('b',3)]])
+            knob='innodb_io_capacity' if role=='resource' else 'innodb_spin_wait_delay'
+            return dict(evidence='observed',chains=[dict(focus=role,proposal={knob:3},metric=next(iter(t['signals'])),prediction='faster')])
         with patch('cooperate.ask',side_effect=fake),patch('cooperate.check'),patch('cooperate.plan',return_value={'memory_growth':1024}):
             r=council(src,{'a':'T','b':'T'},{'A':['a'],'B':['b']},stats,obs,s,bounds,'prefix',h,{})
         self.assertEqual(len(r['options']['pool']),4)
-        self.assertEqual([len(v) for v in r['stage_tables'].values()],[2,1,1])
+        self.assertEqual([len(v) for v in r['stage_tables'].values()],[2,2,1])
         self.assertGreater(len(r['election']['plans']),4)
         self.assertIn('sort_buffer_size',r['options']['conflicts'])
         self.assertEqual(len(r['discussion']),4)
         self.assertTrue(h[-1]['joint_chain'])
         self.assertEqual(len(r['selected']),3)
         self.assertIn('final',r['argument_graph']['nodes'])
-        self.assertTrue(all(len(x['pick'])==3 for x in r['discussion'].values()))
+        self.assertTrue(all(len(x['reviews'][0]['pick'])==3 for x in r['discussion'].values()))
         self.assertEqual(len(r['annotations']),4)
         self.assertFalse(r['impact_dag']['unexplained'])
         self.assertTrue(all(a in r['argument_graph']['nodes'] and b in r['argument_graph']['nodes'] for a,_,b in r['argument_graph']['edges']))
-        self.assertIn('A-B',r['links'])
+        self.assertEqual(set(r['adoption']),{'query','concurrency','persistence','resource'})
 
     def test_chains(self):
         from discussion import bundle

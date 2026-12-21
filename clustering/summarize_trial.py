@@ -38,15 +38,21 @@ def report(out):
             pool_size=len(dec.get('options',{}).get('pool',{})),picked=' '.join(dec.get('decision',{}).get('pick',[])),
             transaction_proposed=json.dumps(options(dec.get('transaction',{}))),transaction_used=json.dumps(applied('transaction',dec.get('transaction',{}))),
             resource_proposed=json.dumps(options(dec.get('resource',{}))),resource_used=json.dumps(applied('resource',dec.get('resource',{}))),
+            branches=len(dec.get('election',{}).get('branches',{})),
+            plans=len(dec.get('election',{}).get('plans',{})),
+            clusters_reviewed=len((dec.get('diagnoses',{}).get('query') or {}).get('coverage',{})),
+            **{n+'_'+tag:json.dumps(vals) for n in ('query','concurrency','persistence')
+                for tag,vals in [('proposed',options(votes.get(n,dec.get(n,{})))),('used',applied(n,votes.get(n,dec.get(n,{}))))]},
             discussion_count=len(dec.get('discussion',{})),knob_count=len(h['trial']),
             contributors=' '.join(prev.get('contributors',[])),
             local_used=' '.join(used),changes=json.dumps(h['trial'],sort_keys=True),
             vs_original=json.dumps({k:v for k,v in (h['config']|h.get('static',{})).items() if v!=base[k]},sort_keys=True),
             **{state:sum(t['state']==state for t in feedback.values()) for state in ['faster','slower','stable','unknown']},
             **m['counters']))
-    with (out/'rounds.csv').open('w') as f:
+    with (out/'rounds.csv.tmp').open('w') as f:
         w=csv.DictWriter(f,fieldnames=list(dict.fromkeys(k for row in rows for k in row)))
         w.writeheader();w.writerows(rows)
+    (out/'rounds.csv.tmp').replace(out/'rounds.csv')
     a=rows[1:]
     if not a:return
     r=dict(rounds=len(a),accepted=[h['round'] for h in a if h['accepted']],local_proposals=dict(local),

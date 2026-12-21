@@ -6,6 +6,7 @@ from opportunities import choose
 
 LAYERS=('query','transaction','resource')
 def scope(name):
+    if name in ('concurrency','persistence'):return 'transaction'
     return name if name in LAYERS else 'query'
 
 def tables(reports,pool):

@@ -7,7 +7,7 @@ def compact_task(t,short=False):
     if not isinstance(t,dict) or 'phase' not in t:return t
     t=dict(t)
     t['length_limit']='Concise English JSON. Keep each claim short. Use the required schema for this phase.'
-    if t['phase'] in ('impact','rank'):return t
+    if t['phase'] in ('impact','rank','nominate','refine'):return t
     for key in ('allowed_knobs','contributors_history','blocked','previous_adoption'):
         t.pop(key,None)
     if t.get('measured_config')==t.get('incumbent'):t.pop('measured_config',None)
@@ -22,7 +22,7 @@ def compact_task(t,short=False):
             for k in ('io','counters','commit_tail','joint_feedback','last_trial'):
                 t.pop(k,None)
             t['stage_costs']=t['stage_costs']['query']
-        elif t['role']=='transaction':
+        elif t['role'] in ('transaction','concurrency','persistence'):
             t.pop('pages',None)
     if 'incumbent_signals' in t:
         ref=t.pop('incumbent_signals')

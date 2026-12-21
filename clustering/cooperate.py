@@ -7,11 +7,10 @@ from layers import context,budget
 from opportunities import RULES,family,eligible,history_state,normalize,candidates,choose,outcomes
 from formal import STATIC
 from discussion import request_format
-from ballot import elect
-from impact import explain,dag
+import blackboard
 import trial
 import stage_tables as stage
-from argument_graph import exchange,index_reviews,graph as decision_graph,anchors
+from argument_graph import anchors
 from proposal_fit import digest,identify,fit
 from core import ROOT, STATE, SRC, ask, sql, save, KNOBS, public_templates
 from resources import plan,validate,POOL,REDO,TMP,IO,IOM,SESSION,snapshot
@@ -88,7 +87,7 @@ def pack(x):return json.dumps(x,sort_keys=True,separators=(',',':'))
 
 def prompt(src,ids,groups,bounds):
     edges,_=compact(build(src,ids,groups,{}))
-    return (RULES+trial.PREFIX[trial.PREFIX.index('Query optimization notes'):trial.PREFIX.index('Local role:')]+
+    return (RULES.split('Phase discuss:')[0]+blackboard.RULES+trial.PREFIX[trial.PREFIX.index('Query optimization notes'):trial.PREFIX.index('Local role:')]+
         '\nCatalog: '+pack(knowledge(bounds))+'\nExecutable: '+pack(bounds)+
         '\nQuery index: '+trial.profile(src,ids).split('Fixed plan index')[-1]+
         '\nAccess [table,mode,columns]: '+pack(edges)+'\nGroups: '+pack(groups))
@@ -200,15 +199,17 @@ def council(src,ids,groups,stats,obs,s,bounds,prefix,h,prev):
     def expert(name,role,keys,extra):
         allowed=sorted(bounds)
         selected={k:v for k,v in signals.items() if k.split('.')[0] in keys or
-                  k.startswith(name+'.') or (role!='query' and k.split('.')[0] not in ids)}
+                  (role=='query' and k.split('.')[0] in groups) or k.startswith(name+'.') or (role!='query' and k.split('.')[0] not in ids)}
         selected={k:v for k,v in selected.items() if k not in ('tps','commits') and not k.endswith('.samples')}
         task=dict(common,phase="diagnose",role=role,required_output=request_format(role),expert=name,allowed_knobs=allowed,signals=selected,
                   previous=prev.get(name),query_ids={k:ids[k] for k in keys},**extra)
-        inventory=stage.routes(bounds,base,h,role)
+        inventory=stage.routes(bounds,base,h,stage.scope(role))
+        if role=='query':
+            task['required_output']['coverage']={g:'brief finding or handoff' for g in groups}
         task['inspect_by_mechanism']=inventory
         task['recent_interventions']=[r['trial'] for r in h[-4:] if r['trial']]
-        task['own_feedback']=[x for x in h[-1].get('stage_feedback',{}).get(role,[]) if x['expert']==name]
-        trace=[]; rejected=[]; found=[]; blocked=None; diag=None
+        task['own_feedback']=[x for x in h[-1].get('stage_feedback',{}).get(stage.scope(role),[]) if x['expert']==name]
+        trace=[]; rejected=[]; found=[]; blocked=None; diag=None; coverage={}
         for attempt in range(3):
             r=ask(prefix,task)
             if role=='query' and r.get('tool')=='explain' and not trace:
@@ -226,7 +227,11 @@ def council(src,ids,groups,stats,obs,s,bounds,prefix,h,prev):
                 task['correction']=rejected[-1]
                 continue
             diag=dict(evidence=evidence)
+            if role=='query' and isinstance(r.get('coverage'),dict):
+                coverage.update({k:v for k,v in r['coverage'].items() if k in groups and isinstance(v,str) and v.strip()})
+                diag['coverage']=coverage
             if not opts:
+                if found:break
                 blocked=evidence
                 if attempt==0 and inventory:
                     task['correction']=dict(previous=evidence[-260:],check_alternatives=inventory,
@@ -245,9 +250,17 @@ def council(src,ids,groups,stats,obs,s,bounds,prefix,h,prev):
                         opt=dict(opt,risk='unknown')
                     opt=dict(opt,evidence=opt.get('why') or evidence,prediction=' -> '.join(steps))
                     original=opt.get('proposal')
-                    opt=identify(opt,keys,ids,name,selected)
+                    if role=='query':
+                        head=str(opt.get('metric','')).split('.')[0]
+                        focus=opt.get('focus')
+                        if head in groups:
+                            opt=identify(opt,groups[head],ids,head,selected)
+                        else:
+                            key=digest(head if head in ids else focus,keys,ids)
+                            group=next((g for g,items in groups.items() if key in items),name)
+                            opt=identify(opt,groups.get(group,keys),ids,group,selected)
                     opt['proposal']=fit(original,base,bounds,s.get('pool_chunk'))
-                    o=normalize(opt,allowed,selected,list(keys)+[name] if role=='query' else [],base,seen,validate_config)
+                    o=normalize(opt,allowed,selected,list(keys)+list(groups) if role=='query' else [],base,seen,validate_config)
                     if original!=opt['proposal']:
                         o['requested']=original
                         o['adjusted']=opt['proposal']
@@ -269,26 +282,31 @@ def council(src,ids,groups,stats,obs,s,bounds,prefix,h,prev):
                     if isinstance(opt,dict) and isinstance(opt.get('proposal'),dict):
                         msg+=' '+str({k:(v,base[k]) for k,v in opt['proposal'].items() if k in base})[:280]
                     rejected.append(msg)
-            if found:break
+            if found:
+                if role=='query' and not attempt and set(groups)-coverage.keys():
+                    task['correction']=dict(missing=sorted(set(groups)-coverage.keys()),instruction='Complete coverage with short reasoning by cluster. Earlier actions retained. Add any missed chains.')
+                    continue
+                blocked=None
+                break
             task['correction']=dict(errors=rejected[-5:],query_ids=keys,unmeasured={k:base[k] for group in inventory.values() for k in group if not uses[k]},
                  instruction='Compare (requested,incumbent) pairs. Switch mechanism after repeats. Use exact IDs, bounds and dependencies. If infeasible report what prevents adjustment.')
             if blocked and attempt:break
         return dict(**(found[0] if found else dict(proposal={},evidence=blocked or 'no valid candidate')),
                     diagnosis=diag,opportunities=found,tools=trace,rejected=rejected,blocked=None if found else blocked or 'invalid output')
-    def local(g):
-        return g,expert(g,'query',groups[g],dict(queries={i:metrics[i] for i in groups[g]}))
-    names=sorted(groups)
-    reports={}
-    if len(h)==1 and names:
-        k,v=local(names.pop(0));reports[k]=v
     common_costs=dict(top_queries={k:metrics[k] for k in sorted(ids,key=lambda i:-stats[i]['priority'])[:8]})
-    with ThreadPoolExecutor(max_workers=6) as workers:
-        tx_job=workers.submit(expert,'transaction','transaction',[],common_costs)
-        res_job=workers.submit(expert,'resource','resource',[],common_costs)
-        reports.update(workers.map(local,names))
-        tx,resource=tx_job.result(),res_job.result()
-    links={a+'-'+b:r for (a,b),r in triggers(reports,hot,stats).items()}
-    all_reports={**reports,'transaction':tx,'resource':resource}
+    def run(name):
+        if name=='query':
+            return expert(name,name,sorted(ids),dict(queries=metrics,clusters=groups))
+        return expert(name,name,[],common_costs)
+    names=list(blackboard.ROLES)
+    all_reports={}
+    if len(h)==1:
+        # Warm the shared system prefix with a useful call.
+        all_reports['query']=run(names.pop(0))
+    with ThreadPoolExecutor(max_workers=4) as workers:
+        all_reports.update(zip(names,workers.map(run,names)))
+    reports={'query':all_reports['query']}
+    links={a+'-'+b:r for (a,b),r in triggers(all_reports,hot,stats).items()}
     diagnoses={k:v['diagnosis'] for k,v in all_reports.items()}
     missing=[k for k,v in diagnoses.items() if v is None]
     h[-1]['proposal_reference']=ref['round']
@@ -307,17 +325,11 @@ def council(src,ids,groups,stats,obs,s,bounds,prefix,h,prev):
                 previous_adoption=prev)
     shared['opportunity_tables']=table_ids
     shared['signals_for_review']=signals
-    discussion=exchange(ask,prefix,sorted(all_reports),shared,base,seen,validate_config)
     shared['signals_for_review']=anchors(shared)
-    shared['stage_rows']=rows
-    election,verdict=elect(ask,shared,discussion,base,seen,validate_config)
+    election,verdict,discussion,impact,annotations,evidence_graph=blackboard.discuss(
+        ask,prefix,shared,base,seen,validate_config,ref['signals'])
     picked=verdict['pick']
     verdict.update(incumbent_round=ref['round'],incumbent_tps=ref['metrics']['tps'],missing_diagnoses=missing)
-    if picked:
-        impact,annotations=explain(ask,verdict,shared,discussion,base,bounds,seen,validate_config,ref['signals'])
-    else:
-        impact,annotations={},{}
-    arguments=index_reviews(discussion)
     delta=verdict['proposal']
     if delta:validate_config(base|delta)
     choices=[dict(pool[k],metric=metric,reference_value=ref.get('signals',{}).get(metric))
@@ -331,6 +343,6 @@ def council(src,ids,groups,stats,obs,s,bounds,prefix,h,prev):
             blocked=r['blocked'])
     h[-1]['contributors']=[n for n,v in adopted.items() if v['applied']]
     return dict(stage_tables=rows,reopened=reopened,reference_signals=ref['signals'],
-        election=election,impact_dag=impact,annotations=annotations,argument_graph=decision_graph(pool,arguments,verdict,discussion),discussion=discussion,diagnoses=diagnoses,reports=reports,links=links,transaction=tx,resource=resource,transaction_budget=stages,
+        election=election,impact_dag=impact,annotations=annotations,argument_graph=evidence_graph,discussion=discussion,diagnoses=diagnoses,reports=reports,links=links,concurrency=all_reports["concurrency"],persistence=all_reports["persistence"],resource=all_reports["resource"],transaction_budget=stages,
         options=dict(pool=pool,conflicts=conflicts),adoption=adopted,decision=verdict,
         feedback=past,selected=delta,graph=graph,graph_ms=round(graph_ms,3))

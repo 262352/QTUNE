@@ -151,6 +151,9 @@ def execute(out,start,rounds,resume=False):
         summary=dict(completed=i,best_round=best_round,objective='maximize TPS',total_seconds=time.time()-start,
             best_gain_pct=h['best_gain_pct'],best=best['metrics'],best_config=best['config']|best['static'],baseline=history[0]['metrics'],api=trial.usage(api_start))
         save(out/'summary.json',summary)
+        from summarize_trial import report
+        try:report(out)
+        except (OSError,KeyError,ValueError) as exc:print('CSV report failed',exc,flush=True)
         print('measured',i,obs['metrics'],'best',best_round,flush=True)
         if i<rounds:
             s=snapshot()
@@ -215,7 +218,7 @@ def run(twitter=False,rounds=10,resume=None):
         save(out/'original.json',before)
         verify(out)
         shutil.copy2(OLD,out/'before.cnf')
-        save(out/'protocol.json',dict(stages=["independent_proposals","peer_bundles","balanced_rank","post_selection_impact"],warmup=30,measure=120,workers=10,workload=os.environ['QTUNE_BENCHMARK'],
+        save(out/'protocol.json',dict(stages=["independent_proposals","nominate","branch_refinement","balanced_rank_with_hypotheses"],warmup=30,measure=120,workers=10,workload=os.environ['QTUNE_BENCHMARK'],
              scale=int(doc.findtext('scalefactor')),weights=doc.findtext('works/work/weights'),objective='TPS',rounds=rounds,
              xml_sha256=hashlib.sha256(config.read_bytes()).hexdigest(),started=start))
     def stop(*a):raise KeyboardInterrupt
