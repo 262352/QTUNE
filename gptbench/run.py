@@ -28,11 +28,13 @@ def apply(config):
             f.write('[mysqld]\n')
             for k,v in config.items():
                 assert re.fullmatch('[a-z0-9_]+',k) and type(v)==int
-                f.write(f'{k} = {v}\n')
+                if k!='sql_buffer_result':f.write(f'{k} = {v}\n')
         p.chmod(0o644)
         p.replace(TEST)
     else:TEST.unlink(missing_ok=True)
     restart()
+    if 'sql_buffer_result' in config:
+        sql('SET GLOBAL sql_buffer_result='+str(config['sql_buffer_result']))
     raw=dict(sql('show global variables'))
     for k,v in REQ['required_values'].items():
         if k not in config and raw[k].lower()!=v.lower():raise RuntimeError('baseline '+k)
