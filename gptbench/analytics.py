@@ -1,5 +1,7 @@
 import csv, tarfile, io, re, time, threading, concurrent.futures, statistics, math, random, subprocess, os
-from knowledge import D, SRC, sql
+from core import STATE, ROOT, sql
+D=STATE/"gpt100"
+SRC=ROOT/"sources/GPTuner"
 JOB=D/'join-order-benchmark-master'
 def download():
     f=D/'imdb.tgz'
@@ -142,5 +144,5 @@ def run(w,duration):
         for f in tasks:f.result()
     lat.sort()
     p=lambda x:lat[math.ceil(x*len(lat))-1] if lat else None
-    return dict(throughput=len(lat)/duration,p95_ms=p(.95),p99_ms=p(.99),completed=len(lat),coverage=len(set(n for _,n in names)),slow=list(dict.fromkeys(n for _,n in sorted(names,reverse=True)))[:2])
+    return dict(mean_ms=statistics.mean(lat) if lat else None,throughput=len(lat)/duration,p95_ms=p(.95),p99_ms=p(.99),completed=len(lat),coverage=len(set(n for _,n in names)),slow=list(dict.fromkeys(n for _,n in sorted(names,reverse=True)))[:2])
 if __name__=='__main__':download()

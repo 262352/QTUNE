@@ -41,3 +41,38 @@ clean restart resumes from measured records and rebuilds the optimizer
 from those observations. Do not rely on identical RNG sequence on resume.
 If interrupted without cleanup inspect the saved .gpt100-held fragment
 before restarting. Never commit state or XML files.
+
+## Official-38 experiment (separate from the first adapter)
+
+Use a clean state/gpt38 directory on this dedicated MySQL benchmark host.
+Run gptbench/official_kg.py once and then gptbench/official.py from the
+repository root with PYTHONPATH=. in the benchmark environment. Keep
+state/gpt100/env and the original dataset resources. The pre-existing
+DiagTune and GPTuner checkouts are required. Do not reuse an old SMAC
+directory. The script refuses existing round CSVs.
+
+The eligible list is the ordered intersection of GPTuner's released 44
+MySQL knobs and the 186 DiagTune knobs. The upstream selector skips scoring
+when the target file exists. Run five passes of the released knowledge
+pipeline in a copy. Use DeepSeek for all API calls, including nested KGTrans
+votes, and count tokens from the provider. Accept "bytes" as a synonym
+for B. Use the original coarse and fine optimizer methods. Fine budget
+100 includes all 30 transferred evaluations. Each new best or tie gets
+two fresh evaluations. The median objective and corresponding measurement
+are returned to SMAC and logged. A failed deployment or repeat gets the
+upstream penalty, never a fabricated measurement. These trials consume
+budget. The separate default tests for each stage are outside that budget.
+
+As in the released MySQL adapter, restart and use SET GLOBAL. Preserve
+the local DiagTune starting configuration and durability. Reload the
+TPC-C, Twitter and SmallBank template into isolated g38 schemas before
+each evaluation. Repeated import sessions alone omit binlog writes on
+the standalone instance. Workload connections retain normal logging.
+Do not deploy pool plus 10 simultaneous join/sort buffers exceeding the
+shared-host memory safety check, or a connection cap below 10. Log
+effective values after MySQL rounds requested sizes. The local 30+120 s
+protocol reports throughput and P95. GPTuner optimizes TPC-H mean latency
+in microseconds and throughput elsewhere. JOB uses the local timed replay
+extension. history.json records each sample; rounds.csv contains one row
+per optimizer call. The stage baseline is separate. Queue progress and
+results are under state/gpt38 only.
