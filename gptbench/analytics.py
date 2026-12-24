@@ -35,7 +35,7 @@ def import_job():
                 assert s.strip().startswith('CREATE TABLE ')
                 c.execute(s.replace('CREATE TABLE ','CREATE TABLE IF NOT EXISTS ').replace(' text',' longtext'))
         csv.field_size_limit(10**8)
-        with tarfile.open(D/'imdb.tgz','r|gz') as tar:
+        with tarfile.open(D/'imdb.tgz','r:gz') as tar:
             for member in tar:
                 t=member.name.removesuffix('.csv')
                 if t not in tables:continue
