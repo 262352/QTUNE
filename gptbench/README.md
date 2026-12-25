@@ -71,8 +71,8 @@ the standalone instance. Workload connections retain normal logging.
 Do not deploy pool plus 10 simultaneous join/sort buffers exceeding the
 shared-host memory safety check, or a connection cap below 10. Log
 effective values after MySQL rounds requested sizes. The local 30+120 s
-protocol reports throughput and P95. GPTuner optimizes TPC-H mean latency
-in microseconds and throughput elsewhere. JOB uses the local timed replay
+protocol reports throughput and P95. The original run optimized TPC-H latency. The current driver
+maximizes throughput for all workloads. JOB uses the local timed replay
 extension. history.json records each sample; rounds.csv contains one row
 per optimizer call. The stage baseline is separate. Queue progress and
 results are under state/gpt38 only.
@@ -102,7 +102,7 @@ marker is reserved for a verified complete, unused TPC-C restore. Do not create
 that marker on a normal run. Optimization attempts include any failed or
 unsafe proposals and two confirmations do not cost two additional rounds.
 
-### TPC-C continuous dataset protocol
+### Continuous dataset protocol
 
 Set GPTUNER_TPCC_MODE=continuous when launching gptbench/official.py to
 start a separate state/gpt38stream run. Default snapshot mode retains
@@ -111,7 +111,9 @@ once, verifies the table set and SF20, then reuses it through both
 stages, baselines and confirmations. Each sample still resets the
 MySQL configuration, checks effective values, warms up for 30 seconds
 and measures for 120 seconds at 10 terminals. Twitter and SmallBank
-keep their per-sample restores. The 38 knobs, frozen knowledge, SMAC
+also use one initial restore per workload. YCSB, TPC-H and JOB keep
+their existing datasets. TPC-H and JOB maximize completed queries per
+second within the measurement window. Latency is diagnostic only. The 38 knobs, frozen knowledge, SMAC
 and confirmation policy are independent of the TPC-C reload mode.
 
 This reproduces the continuous dataset policy of the local DiagTune run.
@@ -119,3 +121,15 @@ Transactions accumulate and cache contents can differ between samples.
 For comparative results, start every tuner from the same original dump,
 use the same protocol, and validate each final configuration on a fresh
 copy. Do not compare absolute TPS directly to a different historical seed.
+
+### Transition from the first continuous TPC-C driver
+
+For the live legacy state/gpt38stream/handoff.py process only, launch
+gptbench/continue_queue.py with its PID, GPTUNER_TPCC_MODE=continuous
+and the same environment as the main driver. The watcher reads local
+files only until all 100 TPC-C attempts and the initial Twitter restore
+finish. It requests graceful shutdown during the legacy post-import
+pause, checks service cleanup and lock release, then starts at the
+Twitter baseline using that same unused import. Results stay under
+state/gpt38stream. The old manifest is saved at the switch. Do not
+use this one-time transition for new runs. Start official.py directly.

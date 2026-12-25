@@ -186,7 +186,7 @@ class Runner:
 upstream.BenchbaseRunner=Runner
 
 def metric(w,r):
-    return r['mean_ms']*1000 if w=='tpch' else -r['throughput']
+    return -float(r['throughput'])
 def confirmation(first,best,again):
     group=[first]
     if first[0]<=best:
@@ -200,7 +200,6 @@ class Confirm:
         self.stage=stage
         self.w=w
         self.out=D/w
-        self.latency=w=='tpch'
         self.best=min([a['cost'] for a in history if a['valid']] or [float('inf')])
         super().__init__(Database(w),w,1200,str(TARGET),1)
         assert self.target_knobs==names()
@@ -210,7 +209,7 @@ class Confirm:
         if valid:self.best=min(self.best,cost)
         a=dict(round=i,phase=self.stage,valid=valid,cost=float(cost),throughput=res['throughput'] if valid else None,
                p95_ms=res['p95_ms'] if valid else None,mean_ms=res['mean_ms'] if valid else None,
-               repeats=len(group),best=self.best if self.latency else -self.best,wall_s=round(time.time()-started,3),
+               repeats=len(group),best=-self.best,wall_s=round(time.time()-started,3),
                end_utc=time.strftime('%FT%TZ',time.gmtime()),error=error)
         if self.history:
             ref=self.history[0]['cost']
@@ -226,10 +225,11 @@ class Confirm:
         save(self.out/'history.json',self.history)
         status(self.w,self.stage,i,len(group),'recorded' if valid else 'penalty')
     def get_default_result(self):
-        if CONTINUOUS=='continuous' and self.w=='tpcc':
-            # Upstream uses this list to decide whether to reload before each
-            # measurement. Remove only TPC-C, including at the fine-stage baseline.
-            self.benchmark_copy_db=[w for w in self.benchmark_copy_db if w!='tpcc']
+        # DefaultSpace initializes its selectors just before calling this hook.
+        # They apply to both the baseline and all subsequent evaluations.
+        self.benchmark_latency=[]
+        if CONTINUOUS=='continuous' and self.w in SOURCES:
+            self.benchmark_copy_db=[w for w in self.benchmark_copy_db if w!=self.w]
         t=time.time()
         self.dbms.position=(self.w,self.stage,0,1)
         self.dbms.result=None
@@ -258,6 +258,8 @@ class Confirm:
             if 0<values['max_user_connections']<10:raise ValueError('connections below terminal count')
             cost=super(Confirm,self).set_and_replay_ori(config,seed)
             if db.result is None:raise ValueError('evaluation failed')
+            if not math.isclose(float(cost),metric(self.w,db.result)):
+                raise RuntimeError('unexpected optimizer objective')
             return float(cost),db.result,db.actual
         group=[]
         def observe(n):
@@ -270,19 +272,27 @@ class Confirm:
             self.write(i,raw,chosen,group,t)
             return chosen[0]
         except (MemoryError,ValueError,mysql.connector.Error) as e:
-            cost=self.penalty*2 if self.latency else -int(self.penalty)/2
+            cost=-float(self.penalty)/2
             self.write(i,raw,(cost,None,db.actual),group,t,str(e)[:180])
             return cost
 class Coarse(Confirm,CoarseStage):pass
 class Fine(Confirm,FineStage):pass
-def run(w):
+def run(w,preloaded=False):
     folder=D/w
     folder.mkdir(exist_ok=True)
     (folder/'optimization_results/mysql/log').mkdir(parents=True,exist_ok=True)
     assert not (folder/'rounds.csv').exists()
+    if CONTINUOUS=='continuous' and w in SOURCES:
+        status(w,'setup',0,0,'verified handoff' if preloaded else 'initial template')
+        if not preloaded:restore_dataset(w)
+        else:assert w=='twitter'
+        if w!='tpcc':
+            db='g38'+w
+            tables={x[0] for x in sql('show tables from '+db)}
+            if not tables or tables!={x[0] for x in sql('show tables from '+SOURCES[w])}:
+                raise RuntimeError('incomplete '+w+' table set')
+            save(folder/'initial.json',dict(dataset=db,tables=sorted(tables),handoff=preloaded))
     if w=='tpcc' and CONTINUOUS=='continuous':
-        status(w,'setup',0,0,'initial template')
-        restore_dataset(w)
         tables={x[0] for x in sql('show tables from g38tpcc')}
         if tables!={x[0] for x in sql('show tables from tpcc')} or len(tables)!=9:
             raise RuntimeError('incomplete TPC-C table set')
@@ -294,7 +304,10 @@ def run(w):
         analytics.import_job()
     if w in WORK[-2:]:analytics.explain(w)
     with __import__('contextlib').chdir(folder):
-        (folder/'knowledge_collection').symlink_to(D/'knowledge_collection',target_is_directory=True)
+        link=folder/'knowledge_collection'
+        if preloaded and link.is_symlink():
+            assert link.resolve(strict=True)==(D/'knowledge_collection').resolve(strict=True)
+        else:link.symlink_to(D/'knowledge_collection',target_is_directory=True)
         history=[]
         coarse=Coarse(w,'coarse',history)
         coarse.optimize(name='coarse',trials_number=30,initial_config_number=10)
@@ -306,27 +319,35 @@ def run(w):
         fine.dbms._disconnect()
         assert len(history)==101
         status(w,'fine',100,0,'completed')
-def main():
+def main(after_tpcc=False):
     os.umask(0o077)
     D.mkdir(exist_ok=True)
     assert (SOURCE/'knowledge.ready').exists() and TARGET.read_text().split()==names()
-    assert not any((D/w/'rounds.csv').exists() for w in WORK)
+    pending=WORK[1:] if after_tpcc else WORK
+    assert not any((D/w/'rounds.csv').exists() for w in pending)
     lock=(STATE/'online.lock').open('a')
     fcntl.flock(lock,fcntl.LOCK_EX|fcntl.LOCK_NB)
     assert OLD.is_file() and not OLD.is_symlink() and not HELD.exists()
     assert not int(sql("select count(*) from information_schema.processlist where command!='Daemon' and id!=connection_id()")[0][0])
+    if after_tpcc:
+        assert CONTINUOUS=='continuous'
+        from continue_queue import verify_ready
+        verify_ready(D)
+        (D/'manifest.before-switch.json').write_bytes((D/'manifest.json').read_bytes())
+        (D/'restored.json').rename(D/'restored.before-switch.json')
     before=OLD.read_bytes()
     if not (D/'bounds.json').exists():prepare(D,KG,names())
     (D/'pid').write_text(str(os.getpid()))
     save(D/'manifest.json',dict(tpcc_dataset_mode=CONTINUOUS,seed=1,model='deepseek-flash',knobs=names(),coarse=30,fine=70,initial_design=10,
-         warmup=30,measurement=120,terminals=10,workloads=WORK,confirmations=2,objective='throughput except upstream tpch average latency',
+         warmup=30,measurement=120,terminals=10,workloads=WORK,confirmations=2,objective='throughput',continuous_workloads=list(SOURCES) if CONTINUOUS=='continuous' else [],
+         resumed_after='tpcc' if after_tpcc else None,units={w:('queries/s' if w in ('tpch','job') else 'transactions/s') for w in WORK},
          gptuner=subprocess.check_output(['git','-C',str(SRC),'rev-parse','HEAD'],text=True).strip()))
     signal.signal(signal.SIGTERM,lambda *_:sys.exit(143))
     failed=[]
     try:
         OLD.rename(HELD)
-        for w in WORK:
-            try:run(w)
+        for w in pending:
+            try:run(w,preloaded=after_tpcc and w=='twitter')
             except Exception:
                 traceback.print_exc()
                 failed.append(w)

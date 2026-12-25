@@ -27,7 +27,8 @@ class PolicyTests(unittest.TestCase):
                     with self.subTest(mode=mode,stage=stage,w=w), patch.object(official,'CONTINUOUS',mode):
                         driver = Driver(w,stage)
                         actual = driver.get_default_result()
-                        expected = w in ('twitter','smallbank') or (w=='tpcc' and mode=='snapshot')
+                        self.assertEqual(driver.benchmark_latency,[])
+                        expected = mode=='snapshot' and w in ('tpcc','twitter','smallbank')
                         self.assertEqual(actual,expected)
                         self.assertEqual(w in driver.benchmark_copy_db,expected)
 

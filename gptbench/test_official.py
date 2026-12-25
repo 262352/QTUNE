@@ -16,8 +16,8 @@ class ConfirmationTests(unittest.TestCase):
         self.assertEqual(chosen,(-90,3))
         self.assertEqual(len(samples),3)
 
-    def test_tie_latency(self):
-        self.assertEqual(metric('tpch',dict(mean_ms=250)),250000)
+    def test_tie_throughput(self):
+        self.assertEqual(metric('tpch',dict(mean_ms=250,throughput=9.125)),-9.125)
         self.assertEqual(metric('tpcc',dict(throughput=325)),-325)
         self.assertEqual(confirmation((15,),15,lambda n:(n+10,))[0],(13,))
 
