@@ -10,6 +10,7 @@ K=D/'knowledge_collection/mysql'
 from core import sql
 from datasets import E, bb
 import analytics
+import preflight
 from dbms.mysql import MysqlDBMS
 from config_recommender.coarse_stage import CoarseStage
 from config_recommender.fine_stage import FineStage
@@ -75,17 +76,33 @@ def restore_dataset(w):
         tables={x[0] for x in sql('show tables from '+db)}
         if db==dst:assert tables==source and len(tables)>0
         else:source=tables
+def initialize_stats(w):
+    status(w,'setup',0,0,'refresh and validate dataset statistics')
+    report=preflight.check(w,D/w,refresh=True)
+    print('DATASET',w,report['probes'],flush=True)
+    if w in ('tpch','job'):
+        plans=analytics.explain(w)
+        if len(plans)!=(22 if w=='tpch' else 113) or not all(plans):
+            raise preflight.DatasetError('incomplete analytical query plans')
+        save(D/w/'plans.json',dict(total=len(plans),plans=plans))
+
 def timed(w,seconds):
     if w in WORK[-2:]:return analytics.run(w,seconds)
     src={'tpcc':Path('/opt/dtune/tpcc.local.xml'),'twitter':STATE/'twitter.private.xml'}.get(w,INPUT/(w+'.xml'))
     doc=E.parse(src)
     assert doc.findtext('terminals')=='10' and doc.findtext('isolation')=='TRANSACTION_REPEATABLE_READ'
     assert doc.findtext('works/work/rate')=='unlimited' and len(doc.findall('works/work'))==1
+    expected={'tpcc':('20','45,43,4,4,4'),'twitter':('10','1,1,7,90,1'),
+              'smallbank':('1','15,15,15,25,15,15'),'ycsb':('1000','95,0,0,5,0,0')}
     if w in SOURCES:
         doc.find('url').text=doc.findtext('url').replace('/'+SOURCES[w],'/'+'g38'+w,1)
         assert doc.findtext('url').split('?')[0].endswith('/g38'+w)
     doc.find('works/work/time').text=str(seconds)
     if w=='ycsb':doc.find('works/work/weights').text='95,0,0,5,0,0'
+    if (doc.findtext('scalefactor'),doc.findtext('works/work/weights'))!=expected[w]:
+        raise RuntimeError('unexpected scale or mix for '+w)
+    if not doc.findtext('url').split('?')[0].endswith('/'+preflight.SCHEMA[w]):
+        raise RuntimeError('unexpected schema for '+w)
     with tempfile.TemporaryDirectory() as td:
         tmp=Path(td)
         cfg=tmp/'bench.xml'
@@ -128,6 +145,7 @@ class Database(MysqlDBMS):
         assert target_db=='benchbase' and source_db==self.w+'_template'
         status(*self.position,'restore template')
         restore_dataset(self.w)
+        initialize_stats(self.w)
     def reset_config(self):
         self._disconnect()
         status(*self.position,'restart')
@@ -135,6 +153,12 @@ class Database(MysqlDBMS):
         restart()
         v=dict(sql('show global variables'))
         verify(v,True)
+        if CONTINUOUS=='continuous' or self.w not in SOURCES:
+            # Verify persisted stats at the default settings, never constrain
+            # the actual plan after the optimizer's candidate is deployed.
+            check=preflight.check(self.w,D/self.w)
+            if self.position[2]==0:
+                save(D/self.w/('restart-'+self.position[1]+'.json'),check)
         self.config={}
         self.actual={k:v[k] for k in names()}
         self._connect()
@@ -302,7 +326,7 @@ def run(w,preloaded=False):
     if w=='job':
         status(w,'setup',0,0,'load IMDb')
         analytics.import_job()
-    if w in WORK[-2:]:analytics.explain(w)
+    if CONTINUOUS=='continuous' or w not in SOURCES:initialize_stats(w)
     with __import__('contextlib').chdir(folder):
         link=folder/'knowledge_collection'
         if preloaded and link.is_symlink():
@@ -319,16 +343,26 @@ def run(w,preloaded=False):
         fine.dbms._disconnect()
         assert len(history)==101
         status(w,'fine',100,0,'completed')
-def main(after_tpcc=False):
+def main(after_tpcc=False,from_twitter=False):
     os.umask(0o077)
     D.mkdir(exist_ok=True)
     assert (SOURCE/'knowledge.ready').exists() and TARGET.read_text().split()==names()
-    pending=WORK[1:] if after_tpcc else WORK
+    if after_tpcc and from_twitter:raise ValueError('ambiguous resume')
+    pending=WORK[1:] if (after_tpcc or from_twitter) else WORK
     assert not any((D/w/'rounds.csv').exists() for w in pending)
     lock=(STATE/'online.lock').open('a')
     fcntl.flock(lock,fcntl.LOCK_EX|fcntl.LOCK_NB)
     assert OLD.is_file() and not OLD.is_symlink() and not HELD.exists()
     assert not int(sql("select count(*) from information_schema.processlist where command!='Daemon' and id!=connection_id()")[0][0])
+    if from_twitter:
+        from continue_queue import finished_tpcc
+        if CONTINUOUS!='continuous' or not finished_tpcc(D):
+            raise RuntimeError('resume requires completed TPC-C and continuous data')
+        if not json.loads((D/'restored.json').read_text())['restored']:
+            raise RuntimeError('previous run did not exit cleanly')
+        if not (SOURCE/'twitter.sql').is_file() or not (SOURCE/'g38twitter.owned').exists():
+            raise RuntimeError('missing Twitter snapshot or ownership marker')
+        (D/'restored.json').rename(D/f'restored-{time.time_ns()}.json')
     if after_tpcc:
         assert CONTINUOUS=='continuous'
         from continue_queue import verify_ready
@@ -340,7 +374,9 @@ def main(after_tpcc=False):
     (D/'pid').write_text(str(os.getpid()))
     save(D/'manifest.json',dict(tpcc_dataset_mode=CONTINUOUS,seed=1,model='deepseek-flash',knobs=names(),coarse=30,fine=70,initial_design=10,
          warmup=30,measurement=120,terminals=10,workloads=WORK,confirmations=2,objective='throughput',continuous_workloads=list(SOURCES) if CONTINUOUS=='continuous' else [],
-         resumed_after='tpcc' if after_tpcc else None,units={w:('queries/s' if w in ('tpch','job') else 'transactions/s') for w in WORK},
+         resumed_after='tpcc' if (after_tpcc or from_twitter) else None,active_queue=pending,
+         dataset_check='analyze initial data, verify default plans after each restart',
+         units={w:('queries/s' if w in ('tpch','job') else 'transactions/s') for w in WORK},
          gptuner=subprocess.check_output(['git','-C',str(SRC),'rev-parse','HEAD'],text=True).strip()))
     signal.signal(signal.SIGTERM,lambda *_:sys.exit(143))
     failed=[]
@@ -361,4 +397,8 @@ def main(after_tpcc=False):
             restart()
             save(D/'restored.json',dict(restored=OLD.read_bytes()==before))
     status('all','done',None,0,'finished '+str(failed))
-if __name__=='__main__':main()
+if __name__=='__main__':
+    import argparse
+    parser=argparse.ArgumentParser()
+    parser.add_argument('--from-twitter',action='store_true')
+    main(from_twitter=parser.parse_args().from_twitter)

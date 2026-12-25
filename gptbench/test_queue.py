@@ -32,7 +32,8 @@ class QueueTests(unittest.TestCase):
                 (d/'status.json').write_text(json.dumps({**s,field:value}))
                 self.assertFalse(cq.idle_window(d,42))
 
-    def test_one_restore(self):
+    @patch('official.initialize_stats')
+    def test_one_restore(self,initialize):
         def stage(w,phase,history):
             obj=Mock()
             obj.optimize.side_effect=lambda **kw: history.extend([{}]*(31 if phase=='coarse' else 70))
@@ -48,6 +49,8 @@ class QueueTests(unittest.TestCase):
                     (o.D/w/'knowledge_collection').symlink_to(o.D/'knowledge_collection')
                 o.run(w,preloaded)
                 self.assertEqual(restore.call_count,n)
+                initialize.assert_called_once_with(w)
+                initialize.reset_mock()
 
     def test_tpch_throughput_with_upstream_driver(self):
         with tempfile.TemporaryDirectory() as tmp, patch.object(o,'status'), patch.object(o,'timed') as timed:

@@ -133,3 +133,35 @@ pause, checks service cleanup and lock release, then starts at the
 Twitter baseline using that same unused import. Results stay under
 state/gpt38stream. The old manifest is saved at the switch. Do not
 use this one-time transition for new runs. Start official.py directly.
+
+### Matched dataset initialization (MySQL)
+
+For new runs, use the continuous driver and preserve the same seed dump,
+BenchBase scale, transaction weights, isolation level, durability, concurrency,
+warmup, measurement window and confirmation rule across tuners. Do not use
+the final mutated schema of one tuner as the starting point of another.
+Record the initial baseline for each tuner separately. Never attribute a
+change caused by dataset preparation to the optimizer.
+
+The driver analyzes all benchmark tables outside the timed interval after
+initialization. It verifies the expected table set, fixed cardinalities,
+nonempty variable-size tables, persistent row estimates and a selective
+lookup per workload. An empty added_tweets table is permitted on fresh loads.
+TPC-H and JOB also require all 22 and 113 templates to EXPLAIN, respectively.
+Full scans on analytical queries are legal. Each service restart rechecks
+statistics and representative lookups at default settings before applying
+a candidate. No indexes are forced and candidate plans are not constrained.
+A dataset validation error fails that workload and is reported in failed.json
+instead of recording invalid observations as performance. The initial report
+is dataset.json. The default plans after restart are in restart-coarse.json
+and restart-fine.json. Other MySQL runners can call preflight.check with
+the same workload, an output folder, refresh=True and their dedicated schema.
+
+For a clean Twitter re-run after TPC-C, keep completed TPC-C files and
+archive any invalid Twitter results separately. With the legacy driver
+fully stopped and its configuration restored, use --from-twitter with
+GPTUNER_TPCC_MODE=continuous. This requires the existing protected Twitter
+snapshot and ownership marker, completed 100-round TPC-C history, and no
+remaining active result CSVs. The queue starts a new Twitter baseline and
+continues with YCSB, SmallBank, TPC-H and JOB. Check manifest.json's
+active_queue field for the actual workload list.
