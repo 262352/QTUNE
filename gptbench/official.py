@@ -3,7 +3,9 @@ import csv, os, sys, json, time, signal, subprocess, math, statistics, re, fcntl
 from pathlib import Path
 from official_kg import D as SOURCE, SRC, K as KG, TARGET, names, DT, ROOT, STATE, save
 from native_limits import prepare,project,POOL,LOW,HIGH
-D=STATE/'gpt38fixed'
+CONTINUOUS=os.environ.get('GPTUNER_TPCC_MODE','snapshot')
+if CONTINUOUS not in ('snapshot','continuous'):raise ValueError('unknown TPC-C dataset mode')
+D=STATE/('gpt38stream' if CONTINUOUS=='continuous' else 'gpt38fixed')
 K=D/'knowledge_collection/mysql'
 from core import sql
 from datasets import E, bb
@@ -224,6 +226,10 @@ class Confirm:
         save(self.out/'history.json',self.history)
         status(self.w,self.stage,i,len(group),'recorded' if valid else 'penalty')
     def get_default_result(self):
+        if CONTINUOUS=='continuous' and self.w=='tpcc':
+            # Upstream uses this list to decide whether to reload before each
+            # measurement. Remove only TPC-C, including at the fine-stage baseline.
+            self.benchmark_copy_db=[w for w in self.benchmark_copy_db if w!='tpcc']
         t=time.time()
         self.dbms.position=(self.w,self.stage,0,1)
         self.dbms.result=None
@@ -274,6 +280,15 @@ def run(w):
     folder.mkdir(exist_ok=True)
     (folder/'optimization_results/mysql/log').mkdir(parents=True,exist_ok=True)
     assert not (folder/'rounds.csv').exists()
+    if w=='tpcc' and CONTINUOUS=='continuous':
+        status(w,'setup',0,0,'initial template')
+        restore_dataset(w)
+        tables={x[0] for x in sql('show tables from g38tpcc')}
+        if tables!={x[0] for x in sql('show tables from tpcc')} or len(tables)!=9:
+            raise RuntimeError('incomplete TPC-C table set')
+        counts=sql('select (select count(*) from g38tpcc.warehouse),(select count(*) from g38tpcc.district),(select count(*) from g38tpcc.item)')
+        if list(map(int,counts[0]))!=[20,200,100000]:raise RuntimeError('unexpected TPC-C scale')
+        save(folder/'initial.json',dict(dataset='g38tpcc',warehouses=20,districts=200,items=100000,binlog=sql('show master status')[0][:2]))
     if w=='job':
         status(w,'setup',0,0,'load IMDb')
         analytics.import_job()
@@ -303,7 +318,7 @@ def main():
     before=OLD.read_bytes()
     if not (D/'bounds.json').exists():prepare(D,KG,names())
     (D/'pid').write_text(str(os.getpid()))
-    save(D/'manifest.json',dict(seed=1,model='deepseek-flash',knobs=names(),coarse=30,fine=70,initial_design=10,
+    save(D/'manifest.json',dict(tpcc_dataset_mode=CONTINUOUS,seed=1,model='deepseek-flash',knobs=names(),coarse=30,fine=70,initial_design=10,
          warmup=30,measurement=120,terminals=10,workloads=WORK,confirmations=2,objective='throughput except upstream tpch average latency',
          gptuner=subprocess.check_output(['git','-C',str(SRC),'rev-parse','HEAD'],text=True).strip()))
     signal.signal(signal.SIGTERM,lambda *_:sys.exit(143))

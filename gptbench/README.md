@@ -101,3 +101,21 @@ tracks bytes read from the SQL dump, not rows committed. A one-use fresh-templat
 marker is reserved for a verified complete, unused TPC-C restore. Do not create
 that marker on a normal run. Optimization attempts include any failed or
 unsafe proposals and two confirmations do not cost two additional rounds.
+
+### TPC-C continuous dataset protocol
+
+Set GPTUNER_TPCC_MODE=continuous when launching gptbench/official.py to
+start a separate state/gpt38stream run. Default snapshot mode retains
+upstream reloads. Continuous mode restores the dedicated g38tpcc schema
+once, verifies the table set and SF20, then reuses it through both
+stages, baselines and confirmations. Each sample still resets the
+MySQL configuration, checks effective values, warms up for 30 seconds
+and measures for 120 seconds at 10 terminals. Twitter and SmallBank
+keep their per-sample restores. The 38 knobs, frozen knowledge, SMAC
+and confirmation policy are independent of the TPC-C reload mode.
+
+This reproduces the continuous dataset policy of the local DiagTune run.
+Transactions accumulate and cache contents can differ between samples.
+For comparative results, start every tuner from the same original dump,
+use the same protocol, and validate each final configuration on a fresh
+copy. Do not compare absolute TPS directly to a different historical seed.
