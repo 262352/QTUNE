@@ -76,3 +76,28 @@ in microseconds and throughput elsewhere. JOB uses the local timed replay
 extension. history.json records each sample; rounds.csv contains one row
 per optimizer call. The stage baseline is separate. Queue progress and
 results are under state/gpt38 only.
+
+## Host-constrained official-38 rerun
+
+The corrected driver writes to state/gpt38fixed, leaving state/gpt38 intact.
+It uses the original five-pass DeepSeek knowledge and the same 38 knobs,
+stage budgets, optimizer and confirmation policy. It imports only default
+settings from the earlier baseline to exclude a parked tuning fragment.
+No measured objective from an older experiment is passed to SMAC.
+
+The adapter now constrains the copied metadata before space construction.
+It reserves 25% of currently available memory. Within the remaining budget,
+80% is the maximum pool size (rounded down to a whole pool resize step)
+and 15% covers one join buffer per terminal. The runtime safety check
+still applies when host conditions change. This is an experimental
+safety policy, not an upstream GPTuner setting. Requested, deployed and
+observed values are stored separately. Native block sizes, log alignment,
+connection count and dirty-page threshold dependencies are applied before
+deployment. The driver waits for online pool resize and checks effective
+values before any benchmark. Do not pool results across protocols.
+
+The independent g38 schemas still reload their original snapshots. import.json
+tracks bytes read from the SQL dump, not rows committed. A one-use fresh-template
+marker is reserved for a verified complete, unused TPC-C restore. Do not create
+that marker on a normal run. Optimization attempts include any failed or
+unsafe proposals and two confirmations do not cost two additional rounds.

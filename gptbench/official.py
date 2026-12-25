@@ -1,7 +1,10 @@
 """Dedicated MySQL evaluation adapter for the upstream GPTuner stages."""
 import csv, os, sys, json, time, signal, subprocess, math, statistics, re, fcntl, shutil, tempfile, traceback
 from pathlib import Path
-from official_kg import D, SRC, K, TARGET, names, DT, ROOT, STATE, save
+from official_kg import D as SOURCE, SRC, K as KG, TARGET, names, DT, ROOT, STATE, save
+from native_limits import prepare,project,POOL,LOW,HIGH
+D=STATE/'gpt38fixed'
+K=D/'knowledge_collection/mysql'
 from core import sql
 from datasets import E, bb
 import analytics
@@ -34,12 +37,12 @@ def verify(v,base=False):
 def dataset(w):
     dst='g38'+w
     assert w in SOURCES
-    marker=D/(dst+'.owned')
+    marker=SOURCE/(dst+'.owned')
     if not marker.exists():
         sql('CREATE DATABASE '+dst)
         marker.touch()
         sql(f"GRANT SELECT,INSERT,UPDATE,DELETE ON {dst}.* TO 'dtune'@'localhost'")
-    dump=D/(w+'.sql')
+    dump=SOURCE/(w+'.sql')
     if not dump.exists():
         tmp=dump.with_suffix('.sql.tmp')
         with tmp.open('xb') as f:
@@ -48,11 +51,24 @@ def dataset(w):
     return dst,dump
 def restore_dataset(w):
     dst,dump=dataset(w)
+    if w=='tpcc' and (D/'fresh-template').exists():
+        (D/'fresh-template').unlink()
+        return
     if sql('select * from performance_schema.replication_connection_configuration limit 1') or sql("show status like 'Replica_running'")==[['Replica_running','ON']]:
         raise RuntimeError('not an isolated instance')
     # Suppress duplicate binary logs only for the template import, never for benchmark sessions.
     with dump.open('rb') as f:
-        subprocess.run(['mysql','--init-command=SET SESSION sql_log_bin=0',dst],stdin=f,check=True,timeout=10800)
+        with subprocess.Popen(['mysql','--init-command=SET SESSION sql_log_bin=0',dst],stdin=f) as child:
+            begin=time.monotonic()
+            while child.poll() is None:
+                if time.monotonic()-begin>10800:
+                    child.terminate()
+                    raise TimeoutError('import')
+                save(D/'import.json',dict(workload=w,pid=child.pid,bytes=f.tell(),total=dump.stat().st_size,utc=time.time()))
+                try:child.wait(20)
+                except subprocess.TimeoutExpired:pass
+            if child.returncode:raise RuntimeError('template import failed')
+            save(D/'import.json',dict(workload=w,bytes=f.tell(),total=dump.stat().st_size,utc=time.time(),complete=True))
     for db in (SOURCES[w],dst):
         tables={x[0] for x in sql('show tables from '+db)}
         if db==dst:assert tables==source and len(tables)>0
@@ -94,6 +110,8 @@ class Database(MysqlDBMS):
         self.failed_times=0
         self.actual={}
         self.position=(w,'init',0,1)
+        self.planned={}
+        self.bounds=json.loads((D/'bounds.json').read_text())
     def _connect(self,db=None):
         self._disconnect()
         self.connection=mysql.connector.connect(user='root',unix_socket='/var/run/mysqld/mysqld.sock',autocommit=True)
@@ -122,13 +140,25 @@ class Database(MysqlDBMS):
         self.update_dbms('flush optimizer_costs')
         self._connect()
         if self.config:
-            v=dict(sql('show global variables'))
+            deadline=time.monotonic()+600
+            while True:
+                code=sql("show global status like 'Innodb_buffer_pool_resize_status_code'")[0][1]
+                v=dict(sql('show global variables'))
+                if code=='0' and int(v[POOL])==self.planned[POOL]:break
+                if code=='7' or time.monotonic()>deadline:raise ValueError('pool resize failed')
+                time.sleep(1)
             verify(v)
             self.actual={k:v[k] for k in names()}
+            mismatch={k:(x,self.actual[k]) for k,x in self.planned.items() if not math.isclose(float(self.actual[k]),x,rel_tol=0,abs_tol=1.e-6)}
+            if mismatch:raise ValueError('readback '+str(mismatch))
         return True
     def set_knob(self,k,x):
         assert k in self.global_vars and re.fullmatch(r'[0-9.eE+-]+',str(x))
-        return super().set_knob(k,x)
+        # Apply the upper threshold before the low-water mark.
+        if k==LOW:
+            self.update_dbms('SET GLOBAL innodb_max_dirty_pages_pct_lwm=0')
+            super().set_knob(HIGH,self.planned[HIGH])
+        return super().set_knob(k,self.planned[k])
 class Runner:
     def __init__(self,dbms,test,target_path):
         self.db=dbms
@@ -189,7 +219,7 @@ class Confirm:
             wr=csv.DictWriter(f,list(a))
             if not f.tell():wr.writeheader()
             wr.writerow(a)
-        a.update(requested=raw,actual=actual,samples=[v[1] for v in group])
+        a.update(requested=raw,planned=self.dbms.planned,actual=actual,samples=[v[1] for v in group])
         self.history.append(a)
         save(self.out/'history.json',self.history)
         status(self.w,self.stage,i,len(group),'recorded' if valid else 'penalty')
@@ -207,8 +237,9 @@ class Confirm:
         t=time.time()
         i=len(self.history)
         raw={k:str(v) for k,v in dict(config).items()}
-        values={k:float(raw['special_'+k] if raw.get('control_'+k)=='1' else raw[k]) for k in self.target_knobs}
         db=self.dbms
+        values=project({k:raw['special_'+k] if raw.get('control_'+k)=='1' else raw[k] for k in self.target_knobs},db.bounds,db.knob_info)
+        db.planned=values
         def single(n):
             db.position=(self.w,self.stage,i,n)
             db.result=None
@@ -262,13 +293,15 @@ def run(w):
         status(w,'fine',100,0,'completed')
 def main():
     os.umask(0o077)
-    assert (D/'knowledge.ready').exists() and TARGET.read_text().split()==names()
+    D.mkdir(exist_ok=True)
+    assert (SOURCE/'knowledge.ready').exists() and TARGET.read_text().split()==names()
     assert not any((D/w/'rounds.csv').exists() for w in WORK)
     lock=(STATE/'online.lock').open('a')
     fcntl.flock(lock,fcntl.LOCK_EX|fcntl.LOCK_NB)
     assert OLD.is_file() and not OLD.is_symlink() and not HELD.exists()
     assert not int(sql("select count(*) from information_schema.processlist where command!='Daemon' and id!=connection_id()")[0][0])
     before=OLD.read_bytes()
+    if not (D/'bounds.json').exists():prepare(D,KG,names())
     (D/'pid').write_text(str(os.getpid()))
     save(D/'manifest.json',dict(seed=1,model='deepseek-flash',knobs=names(),coarse=30,fine=70,initial_design=10,
          warmup=30,measurement=120,terminals=10,workloads=WORK,confirmations=2,objective='throughput except upstream tpch average latency',
