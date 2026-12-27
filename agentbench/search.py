@@ -100,6 +100,16 @@ def validate(raw,bounds,names,base):
         raise ValueError('dirty-page low water mark may not exceed target')
     return out
 
+def unique(candidates):
+    # Section 7.1: deduplicate after conversion to native MySQL units, before
+    # computing the centroid. Preserve first occurrence for stable rank ties.
+    return list({compact(x):x for x in candidates}.values())
+
+def rank_layer(candidates,bounds):
+    pool=unique(candidates)
+    if len(pool)<K:raise ValueError('insufficient distinct configurations')
+    return rank(pool,bounds)
+
 def expand(w,layer,profile,names,bounds,base,rows):
     # A deterministic prefix for all siblings and subsequent layers. Never memoize completions.
     memory=sorted(rows,key=lambda x:-x['throughput'])[:H]
@@ -129,7 +139,25 @@ def expand(w,layer,profile,names,bounds,base,rows):
                 err=str(exc)
                 records.append(dict(parent=parent['round'],rejected=err[:240]))
         if obtained<R:raise RuntimeError('insufficient valid children: '+err)
-    beam=rank(candidates,bounds)
+    # The paper does not specify what to do when all samples collapse.
+    # Request replacements only for missing beam slots, within a bounded budget.
+    for j in range(5):
+        if len(unique(candidates))>=K:break
+        parent=rows[-1-(j%min(K,len(rows)))]
+        fields=dict(static,last_knob=compact(parent['knob']),performance=parent['throughput'],
+                    now_inner_metric=compact(parent['metric']))
+        avoid='Duplicate candidates. Suggest a different feasible refinement from '+compact(unique(candidates))
+        try:
+            raw=call(w,'recommend',profile,fields,
+                     'Return a flat JSON object with every listed knob ID exactly once and no extra keys. '
+                     'Use native integers within min_value and max_value, or listed special values or enums. '
+                     'Respect step size and dependencies. No explanations.',layer,avoid)
+            x=validate(raw,bounds,names,base)
+            records.append(dict(parent=parent['round'],raw=raw,checked=x,replacement=True))
+            candidates.append(x)
+        except (ValueError,TypeError,KeyError) as exc:
+            records.append(dict(parent=parent['round'],rejected=str(exc)[:240],replacement=True))
+    beam=rank_layer(candidates,bounds)
     assert len(beam)==K
     append(D/w/'beams.jsonl',dict(layer=layer,samples=records,chosen=beam))
     return beam

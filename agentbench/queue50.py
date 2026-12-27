@@ -5,7 +5,7 @@ from core import STATE, sql, save
 import official as bench
 from upstream import rank, D, MODEL, PIN, K, H, R, N, actual, append, read, verify_source
 from signals import metrics, profile
-from search import init, expand
+from search import init, expand, unique
 
 WORK=['twitter','tpcc','ycsb','smallbank','tpch','job']
 STEPS=50
@@ -122,7 +122,8 @@ def run(w):
         candidates=pending.get(layer)
         if not candidates:candidates=expand(w,layer,context,names,bounds,v,rows)
         layer_data=json.loads(ledger.read_text().splitlines()[-1])
-        pool=[x['checked'] for x in layer_data['samples'] if 'checked' in x]
+        pool=unique([x['checked'] for x in layer_data['samples'] if 'checked' in x])
+        assert len(unique(candidates))==K
         used=[]
         for offset,knobs in enumerate(candidates):
             n=(layer-1)*K+1+offset
@@ -131,6 +132,7 @@ def run(w):
                 continue
             assert n==len(rows)
             while True:
+                if knobs in used:raise RuntimeError('repeated beam configuration')
                 values={names[i]:x for i,x in knobs.items()}
                 if any(k in fixed for k in values):raise RuntimeError('durability change')
                 status(w,n,'apply and restart')

@@ -21,6 +21,12 @@ class Check(unittest.TestCase):
         self.assertEqual(upstream.rank(rows,dict(a={'min_value':1},b={'min_value':None})),[rows[1],rows[0]])
         self.assertEqual([len(upstream.template(k)) for k in upstream.FILES],[2]*3)
 
+    def test_centroid_after_deduplication(self):
+        domain={'a':{'min_value':1},'b':{'min_value':None}}
+        x,y={'a':1,'b':'ON'},{'b':'OFF','a':5}
+        self.assertEqual(search.rank_layer([x,dict(reversed(list(x.items()))),y],domain),[x,y])
+        with self.assertRaises(ValueError):search.rank_layer([x,x],domain)
+
     def test_domains(self):
         detail={'a':dict(description='pool',type='integer',min=1024,max=4096,unit=1024)}
         limits=search.intervals(['a'],detail,dict(a=dict(min_value=100,max_value=5000,step=1024)))

@@ -2,6 +2,7 @@
 import ast, configparser, json, math, os, re, shlex, subprocess, time, textwrap
 from functools import lru_cache
 from openai import OpenAI
+import httpx
 from core import ROOT, STATE, sql, save
 
 SRC=ROOT/'sources/AgentTune'
@@ -53,7 +54,7 @@ def client():
         key,_,val=line.removeprefix('export ').partition('=')
         if key in ('DEEPSEEK_API_KEY','OPENAI_API_KEY') and val:env[key]=shlex.split(val)[0]
     return OpenAI(api_key=env.get('DEEPSEEK_API_KEY') or env['OPENAI_API_KEY'],
-                  base_url='https://api.deepseek.com',timeout=100,max_retries=3)
+                  base_url='https://api.deepseek.com',timeout=httpx.Timeout(100,connect=5),max_retries=3)
 
 def call(w,stage,profile,fields,schema,layer=0,repair=''):
     system,task=template(stage)

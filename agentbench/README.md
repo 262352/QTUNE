@@ -25,3 +25,9 @@ python3 agentbench/progress.py
 - state/agent50/<负载>/rounds.csv 汇总实测，history.jsonl 记每步配置和指标，beams.jsonl 记候选、验证和排名结果，selection.json 和 ranges.json 记筛选与剪枝。wall_s 为该行所用时间，整层生成开销计入该层第一行，初始化导入不含在内。用 status.json 与 queue.log 跟踪进度。
 
 离线测试使用 `PYTHONPATH=$PWD/agentbench:$PWD/gptbench:$PWD state/gpt100/env/bin/python agentbench/test_offline.py`。
+
+## 候选去重与异常续跑
+
+论文第 7.1 节明确先删除重复、不合法、不安全的候选。作者公开的 config_rank.py 本身未去重，本驱动在映射到 MySQL 的有效步长后、调用原排序函数前，按本层完整配置去重。独立样本不足两个不同的合法候选时才补采，至多补采五次。不同层可以再次测试相同配置。首次 Twitter 实验保留初始三个样本，按论文复核后两个不同候选均入选且得分相同。第 1 步已测者保留，第 2 步改测另一套，原始排序与复核结果均在该层记录可查。
+
+额外的 fallback.py 是当前六负载实验的延迟恢复程序，与模型调用及桌面自动化独立。仅在确认工作进程消失、任务未完且五小时无人恢复后，检查独占锁、数据库配置是否已原样恢复、磁盘和服务。通过后才尝试续跑，总计最多两次。不会自动强杀进程、覆盖遗留配置或删除数据。要手工暂停，先在 state/agent50 中创建 PAUSE 标记并暂停桌面自检，再停止实验。恢复前核对状态并撤销标记。用 python3 agentbench/fallback.py --check 可进行只读检查。
