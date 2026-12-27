@@ -1,3 +1,4 @@
+from pathlib import Path
 import csv, tarfile, io, re, time, threading, concurrent.futures, statistics, math, random, subprocess, os
 from core import STATE, ROOT, sql
 D=STATE/"gpt100"
@@ -16,6 +17,23 @@ def download():
 def connect(w):
     import pymysql
     return pymysql.connect(unix_socket='/var/run/mysqld/mysqld.sock',user='root',database='gpt'+w,charset='utf8mb4',autocommit=True,read_timeout=300)
+def job_reader(table,stream,width):
+    # Most quoted JOB fields rely on backslash escapes. In two unquoted
+    # text fields a literal final backslash instead escapes a CSV delimiter.
+    # Reparse only malformed single-line records and still check their width.
+    if table not in ('person_info','title'):
+        return csv.reader(stream,escapechar='\\')
+    def corrected():
+        for line in stream:
+            if '\\,' in line:
+                parsed=next(csv.reader([line],escapechar='\\'))
+                if len(parsed)<width:
+                    literal=next(csv.reader([line]))
+                    if len(literal)==width and literal[0].isdigit():
+                        line=line.replace('\\','\\\\')
+            yield line
+    return csv.reader(corrected(),escapechar='\\')
+
 def import_job():
     if (D/'job.ready').exists():return
     if not (D/'archive.ready').exists():
@@ -47,7 +65,7 @@ def import_job():
                 c.execute('DESCRIBE '+t)
                 width=len(c.fetchall())
                 stream=io.TextIOWrapper(tar.extractfile(member),encoding='utf-8',errors='replace',newline='')
-                reader=csv.reader(stream,escapechar='\\')
+                reader=job_reader(t,stream,width)
                 chunk=[]
                 def flush():
                     if not chunk:return
