@@ -30,6 +30,19 @@ class Check(unittest.TestCase):
             with self.assertRaises(ValueError):
                 search.validate(obj,limits,{'a':upstream.POOL},base)
 
+    def test_repeated_candidates(self):
+        import tempfile, progress
+        from pathlib import Path
+        with tempfile.TemporaryDirectory() as tmp:
+            d=Path(tmp)
+            for x in [3,5,5,3]:
+                upstream.append(d/'history.jsonl',dict(config={'k':x}))
+            upstream.append(d/'beams.jsonl',dict(chosen=[{'k':5}]*2,
+                            samples=[{'raw':{'k':5}}]*2+[{'rejected':'bad domain'}]))
+            self.assertEqual(progress.diversity(d),
+                dict(recommendations=2,distinct_raw=1,layers=1,duplicate_pairs=1,
+                     distinct_measured=2,equal_to_default=1))
+
     def test_cache_prefix(self):
         calls=[]
         class C:

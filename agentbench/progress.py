@@ -6,6 +6,21 @@ root=Path(__file__).resolve().parents[1]/'state/agent50'
 def load(name):
     return json.loads((root/name).read_text()) if (root/name).exists() else {}
 
+def diversity(folder):
+    history=folder/'history.jsonl'
+    beams=folder/'beams.jsonl'
+    if not history.exists() or not beams.exists():return {}
+    rows=list(map(json.loads,history.read_text().splitlines()))
+    nodes=list(map(json.loads,beams.read_text().splitlines()))
+    def count(items):
+        return len({json.dumps(x,sort_keys=True) for x in items})
+    pairs=[x['chosen'] for x in nodes]
+    raw=[s['raw'] for x in nodes for s in x['samples'] if 'raw' in s]
+    return dict(recommendations=len(raw),distinct_raw=count(raw),layers=len(nodes),
+                duplicate_pairs=sum(count(pair)<len(pair) for pair in pairs),
+                distinct_measured=count(r['config'] for r in rows[1:]),
+                equal_to_default=sum(r['config']==rows[0]['config'] for r in rows[1:]))
+
 def main():
     print('Latest event',load('status.json'))
     if load('failed.json'):print('Check queue.log for',load('failed.json'))
@@ -28,5 +43,10 @@ def main():
               'gain%',last['best_gain_pct'],'invalid deployments',count,'calls',len(selected),
               'reported',len(measured),'hit',hit,'miss',miss,'cache',pct,
               'output',sum(u['completion'] for u in selected))
+        rec=[u for u in measured if u['stage']=='recommend']
+        rec_hit=sum(u['hit'] for u in rec)
+        rec_in=sum(u['hit']+u['miss'] for u in rec)
+        print('  recommendation cache',f'{100*rec_hit/rec_in:.2f}%' if rec_in else 'unreported',
+              'sampling',diversity(root/w))
 
 if __name__=='__main__':main()
