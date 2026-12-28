@@ -8,7 +8,7 @@ POOL='innodb_buffer_pool_size'
 JOIN='join_buffer_size'
 LOW='innodb_max_dirty_pages_pct_lwm'
 HIGH='innodb_max_dirty_pages_pct'
-def prepare(folder,src,keys):
+def prepare(folder,src,keys,clients=10):
     dest=folder/'knowledge_collection/mysql'
     assert not dest.exists()
     shutil.copytree(src,dest)
@@ -28,7 +28,7 @@ def prepare(folder,src,keys):
     budget=int(available*.75)
     unit=int(v['innodb_buffer_pool_instances'])*int(v['innodb_buffer_pool_chunk_size'])
     poolcap=int(.80*budget)//unit*unit
-    perjoin=int(.15*budget/10)//128*128
+    perjoin=int(.15*budget/clients)//128*128
     assert poolcap>=int(v[POOL]) and perjoin>=int(v[JOIN])
     meta=dest/'knob_info/system_view.json'
     data=json.loads(meta.read_text())
