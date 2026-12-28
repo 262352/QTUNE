@@ -47,7 +47,9 @@ def deploy(values,baseline=False):
 
 def measure(w,n):
     status(w,n,'warmup')
-    bench.timed(w,30)
+    from handshake import warmup
+    warmup(lambda:bench.timed(w,30),D/w/'bench.log',
+           lambda i:status(w,n,'catalog handshake retry '+str(i)))
     status(w,n,'measure')
     result=bench.timed(w,120)
     if result['throughput']<=0 or not math.isfinite(result['throughput']):
