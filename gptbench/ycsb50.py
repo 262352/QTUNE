@@ -102,7 +102,7 @@ def main():
     try:
         q.log(state='prepare')
         g.OLD.rename(held)
-        override.write_text('[mysqld]\ninnodb_buffer_pool_size=1G\ninnodb_buffer_pool_instances=1\ninnodb_buffer_pool_chunk_size=128M\ninnodb_buffer_pool_load_at_startup=OFF\ninnodb_buffer_pool_dump_at_shutdown=OFF\n')
+        override.write_text('[mysqld]\nconnect_timeout=120\ninnodb_buffer_pool_size=1G\ninnodb_buffer_pool_instances=1\ninnodb_buffer_pool_chunk_size=128M\ninnodb_buffer_pool_load_at_startup=OFF\ninnodb_buffer_pool_dump_at_shutdown=OFF\n')
         override.chmod(0o644)
         v=clean()
         defaults={k:v[k] for k in g.names()}
