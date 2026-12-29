@@ -6,7 +6,7 @@ from paired_metrics import ROOT as P, CLIENTS, SCHEMA, ycsb, analytical, reset_y
 import official as g, queue50 as a, upstream as u, search, signals, preflight, native_limits
 from upstream import read,append
 N=60
-CONSERVATIVE_GPT=False
+CONSERVATIVE_SCORING=False
 def log(**kw):
     x=dict(utc=time.strftime('%FT%TZ',time.gmtime()),pid=os.getpid(),**kw)
     save(P/'status.json',x)
@@ -20,7 +20,8 @@ def metrics():
         "select name,count from information_schema.innodb_metrics where status='enabled' order by name"],
         text=True,timeout=180).splitlines())}
 def check_budget(w,c):
-    ram=int(c.get('innodb_buffer_pool_size',4*2**30))
+    default_pool=int(g.REF['required_values']['innodb_buffer_pool_size'])
+    ram=int(c.get('innodb_buffer_pool_size',default_pool))
     per=sum(int(c.get(k,0)) for k in ('join_buffer_size','sort_buffer_size','read_buffer_size','tmp_table_size','query_prealloc_size'))
     return ram+CLIENTS[w]*per <= min(read(P/'bounds.json')['budget'],int(.85*g.psutil.virtual_memory().available)+min(4*2**30,int(sql('select @@innodb_buffer_pool_size')[0][0]))) and not 0<int(c.get('max_user_connections',0))<CLIENTS[w]
 def activate(w,c):
@@ -62,7 +63,7 @@ def evaluate(w,method,n,c,threshold,force=False):
     path=P/method/w
     t=time.monotonic()
     samples=[]
-    conservative = CONSERVATIVE_GPT and method == 'gpt'
+    conservative = CONSERVATIVE_SCORING
     for i in range(1,5 if conservative and not force else 4):
         for retry in range(3):
             try:
@@ -96,10 +97,10 @@ def write(path,rows):
     best=rows[0]['cost']
     with dest.with_suffix('.tmp').open('w') as f:
         wr=csv.writer(f)
-        wr.writerow(['round','valid','TPS_or_QPS','p95_ms','best_primary','best_gain_pct','repeats','wall_s','round_gain_pct','raw_rates'])
+        wr.writerow(['round','valid','TPS_or_QPS','p95_ms','best_primary','best_gain_pct','repeats','wall_s','round_gain_pct','raw_rates','baseline_max'])
         for x in rows:
             if x['valid']:best=min(best,x['cost'])
-            wr.writerow([x['round'],x['valid'],x.get('rate'),x.get('p95_ms'),abs(best),round(gain(rows[0]['cost'],best),4),len(x.get('samples',[])),x.get('wall_s'),round(gain(rows[0]['cost'],x['cost']),4) if x['valid'] else '',json.dumps([s['rate'] for s in x.get('samples',[])])])
+            wr.writerow([x['round'],x['valid'],x.get('rate'),x.get('p95_ms'),abs(best),round(gain(rows[0]['cost'],best),4),len(x.get('samples',[])),x.get('wall_s'),round(gain(rows[0]['cost'],x['cost']),4) if x['valid'] else '',json.dumps([s['rate'] for s in x.get('samples',[])]),abs(rows[0]['cost'])])
     dest.with_suffix('.tmp').replace(dest)
     log(workload=path.name,method=path.parent.name,round=rows[-1]['round'],state='recorded',gain=gain(rows[0]['cost'],best))
 def picked(rows):
@@ -195,7 +196,7 @@ def execute(w,method):
         if method=='agent':
             context=signals.profile(w)
             context['hardware']=context['hardware'].replace('10 concurrent clients',str(CLIENTS[w])+' concurrent clients')
-            context['hardware']+=' Objective: '+('maximize 1000 / P95 latency in ms (reported as a throughput-equivalent score, higher is better).' if w=='tpch' else 'maximize successful completions per second.')
+            context['hardware']+=' Objective: '+('maximize 1000 / P95 latency in ms (reported as a throughput-equivalent score, higher is better).' if w=='tpch' else 'maximize aggregate measured requests per second.' if w=='chbenchmark' else 'maximize successful completions per second.')
             save(path/'features.json',context)
             v=dict(sql('show global variables'))
             keys=set(u.catalog(v,g.REF['fixed_values'])[0].values())|{g.POOL,g.LOW,g.HIGH,'innodb_buffer_pool_instances','innodb_buffer_pool_chunk_size','innodb_io_capacity','open_files_limit','innodb_page_size'}
@@ -212,7 +213,7 @@ def execute(w,method):
     save(path/'validated.json',dict(best_round=best['round'],baseline=abs(rows[0]['cost']),
         search_best=abs(best['cost']),winner=abs(x),default_after=abs(y),
         validated_gain_pct=gain(rows[0]['cost'],x),vs_final_control_pct=gain(y,x),
-        metric='P95 ms' if w=='tpch' else 'TPS' if w=='ycsb' else 'QPS'))
+        metric='P95 ms' if w=='tpch' else 'TPS' if w in ('twitter','ycsb') else 'aggregate requests/s' if w=='chbenchmark' else 'QPS'))
 def main():
     os.umask(0o077)
     guard=(P/'paired.lock').open('a')

@@ -10,7 +10,7 @@ import csv, fcntl, json, math, os, re, shutil, signal, subprocess, sys, tempfile
 import xml.etree.ElementTree as ET
 from pathlib import Path
 
-import pymysql
+import pymysql, argparse, uuid, hashlib
 from core import STATE, save, sql
 import paired_queue as q
 import paired_metrics as m
@@ -43,13 +43,31 @@ REF = json.loads((Path('/root/OB/DTune/runs/20261211_044308_deepseek/baseline_pr
 for _d in (REF.get('required_values', {}), REF.get('hardware_baseline', {})):
     _d['innodb_buffer_pool_size'] = '134217728'
     _d['innodb_redo_log_capacity'] = '104857600'
+DEFAULTS = dict(innodb_buffer_pool_size='134217728',innodb_redo_log_capacity='104857600',
+    innodb_buffer_pool_instances='1',innodb_io_capacity='200',innodb_io_capacity_max='2000',
+    innodb_flush_log_at_trx_commit='1',sync_binlog='1',max_connections='151',
+    innodb_thread_concurrency='0',innodb_concurrency_tickets='5000',innodb_spin_wait_delay='6',
+    innodb_sync_spin_loops='30',transaction_isolation='REPEATABLE-READ',
+    innodb_buffer_pool_load_at_startup='OFF',innodb_buffer_pool_dump_at_shutdown='OFF')
+REF['required_values'].update(DEFAULTS)
 g.REF = REF
+EXPECTED = dict(twitter=dict(tweets=200000,user_profiles=5000,followers=11502,follows=11502,added_tweets=0),
+    ycsb=dict(usertable=100000),chbenchmark=dict(warehouse=1,stock=100000,order_line=300040,customer=30000,oorder=30000))
+
+def check_rows(w,db):
+    with mysql_conn(db) as conn, conn.cursor() as cur:
+        for table,expected in EXPECTED[w].items():
+            cur.execute('SELECT COUNT(*) FROM `%s`'%table)
+            actual=cur.fetchone()[0]
+            if actual!=expected:
+                raise RuntimeError(f'{db}.{table}: {actual} rows, expected {expected}')
+
 m.ROOT = P
 m.SCHEMA = SCHEMAS
 m.CLIENTS = CLIENTS
 q.P = P
 q.N = N
-q.CONSERVATIVE_GPT = True
+q.CONSERVATIVE_SCORING = True
 g.D = P
 q.SCHEMA = SCHEMAS
 q.CLIENTS = CLIENTS
@@ -143,7 +161,8 @@ def run_bench(w):
     bench_name = 'tpcc,chbenchmark' if w == 'chbenchmark' else w
     tmp = tempfile.mkdtemp(prefix='bb-', dir=P)
     log = P / ('bench-%s.log' % w)
-    cmd = ['java', '-Xmx2g', '-jar', str(JAR), '-b', bench_name, '-c', str(cfg),
+    launcher = ['-cp', str(P/'chclasses')+':'+str(JAR), 'com.oltpbenchmark.DBWorkload'] if w=='chbenchmark' else ['-jar',str(JAR)]
+    cmd = ['java', '-Xmx2g', *launcher, '-b', bench_name, '-c', str(cfg),
            '--create=false', '--load=false', '--execute=true', '-d', tmp]
     with log.open('w') as f:
         subprocess.run(cmd, cwd=BENCHBASE, stdout=f, stderr=subprocess.STDOUT, check=True, timeout=400)
@@ -153,6 +172,9 @@ def run_bench(w):
     s = json.loads(summary[0].read_text())
     if s.get('Final State') != 'EXIT':
         raise ValueError('benchmark did not exit cleanly')
+    text=re.sub(r'\x1b\[[0-9;]*m','',log.read_text(errors='replace'))
+    if re.search(r'Unexpected SQL Errors:\s*(?!<EMPTY>)\S+\s+\[',text):
+        raise RuntimeError('Unexpected SQL errors: inspect '+str(log))
     elapsed = float(s['Elapsed Time (nanoseconds)']) / 1e9
     if not 87 <= elapsed <= 95:
         raise ValueError('bad timed window %.2f' % elapsed)
@@ -184,12 +206,20 @@ def run_bench(w):
 q.reset_ycsb = lambda: None
 def trial(w, method, n, c, repeat):
     q.log(workload=w, method=method, round=n, repeat=repeat, state='restart')
-    v = q.activate(w, c)
+    # Always reload at defaults, then cold restart; never measure the insert-warmed pool.
+    a.deploy({},True)
     reset_workload(w)
+    check_rows(w,SCHEMAS[w])
+    v = q.activate(w,c)
+    if not c:
+        g.verify(v,True)
+        save(P/method/w/'default_readback.json',{k:v[k] for k in DEFAULTS})
+    if v['innodb_buffer_pool_dump_at_shutdown']!='OFF':
+        raise RuntimeError('buffer pool dump enabled')
     q.log(workload=w, method=method, round=n, repeat=repeat, state='benchmark')
     result = run_bench(w)
     result.update(cost=q.objective(w, result), metric=q.metrics(),
-                  actual={k: v[k] for k in c})
+                  actual={k: v[k] for k in (c or DEFAULTS)})
     assert result['rate'] > 0 and result['p95_ms'] > 0
     return result
 q.trial = trial
@@ -197,71 +227,86 @@ q.trial = trial
 # ---------------------------------------------------------------- lifecycle
 def main():
     os.umask(0o077)
-    P.mkdir(exist_ok=True)
-    guard = (P / 'paired.lock').open('a')
-    fcntl.flock(guard, fcntl.LOCK_EX | fcntl.LOCK_NB)
-    lock = (STATE / 'online.lock').open('a')
-    fcntl.flock(lock, fcntl.LOCK_EX)
+    parser=argparse.ArgumentParser()
+    mode=parser.add_mutually_exclusive_group(required=True)
+    mode.add_argument('--fresh',action='store_true')
+    mode.add_argument('--resume',action='store_true')
+    args=parser.parse_args()
+    guard=(STATE/'paired50.lock').open('a')
+    lock=(STATE/'online.lock').open('a')
+    for fd in (guard,lock):
+        fcntl.flock(fd,fcntl.LOCK_EX|fcntl.LOCK_NB)
+    for p in Path('/proc').glob('[0-9]*/cmdline'):
+        if int(p.parent.name)==os.getpid(): continue
+        try: argv=p.read_bytes().split(b'\0')
+        except (OSError,PermissionError):continue
+        if any(x.split(b'/')[-1] in (b'paired50_driver.py',b'benchbase.jar') for x in argv):
+            raise RuntimeError('active driver or benchmark: '+p.parent.name)
     u.verify_source()
+    u.client()
+    override=g.OLD.with_name('zz-zz-paired50.cnf')
+    marker=STATE/'paired50-owner.json'
+    def digest(p):return hashlib.sha256(p.read_bytes()).hexdigest()
+    def restore():
+        info=json.loads(marker.read_text())
+        if a.HELD.exists():
+            if g.OLD.exists() or digest(a.HELD)!=info['sha256']:raise RuntimeError('ambiguous held config')
+            override.unlink(missing_ok=True)
+            a.PATCH.unlink(missing_ok=True)
+            a.HELD.rename(g.OLD)
+        if digest(g.OLD)!=info['sha256']:raise RuntimeError('original config changed')
+        g.D=STATE
+        g.restart()
+        marker.unlink()
+    if marker.exists():restore()
+    if not g.OLD.is_file() or any(f.exists() for f in (g.HELD,a.PATCH,a.HELD,override)):
+        raise RuntimeError('unowned MySQL configuration; refusing to overwrite')
     if int(sql("select count(*) from information_schema.processlist where command!='Daemon' and id!=connection_id()")[0][0]):
         raise RuntimeError('other MySQL clients')
-    assert g.OLD.is_file() and not g.HELD.exists() and not a.PATCH.exists() and not a.HELD.exists(), 'stale held tuning file'
-    P.joinpath("gpt").mkdir(exist_ok=True)
-    # State metadata: same 38-knob knowledge and memory bounds as paired60.
-    if not (P / 'knowledge_collection').exists():
-        os.symlink((STATE / 'paired60/knowledge_collection').resolve(), P / 'knowledge_collection')
-    if not (P / 'bounds.json').exists():
-        shutil.copyfile(STATE / 'paired60/bounds.json', P / 'bounds.json')
+    if args.fresh:
+        if P.exists():
+            if P.is_symlink():raise RuntimeError('unexpected state link')
+            P.rename(STATE/('paired50-previous-'+uuid.uuid4().hex))
+        P.mkdir()
+        info=dict(run_id=uuid.uuid4().hex,started_at=time.strftime('%FT%TZ',time.gmtime()),state_dir=str(P))
+    else:
+        info=json.loads((P/'run.json').read_text())
+        if info['state_dir']!=str(P):raise RuntimeError('wrong state')
+    info.update(driver_pid=os.getpid())
+    save(P/'run.json',info)
+    sys.stdout=sys.stderr=open(P/'run.log','a',buffering=1)
+    print(info)
+    g.D=P
+    for method in ('gpt','agent'):(P/method).mkdir(exist_ok=True)
+    if not (P/'knowledge_collection').exists():
+        os.symlink((STATE/'paired60/knowledge_collection').resolve(strict=True),P/'knowledge_collection')
+    if not (P/'bounds.json').exists():shutil.copyfile(STATE/'paired60/bounds.json',P/'bounds.json')
     make_xmls()
-    override = g.OLD.with_name('zz-zz-paired50.cnf')
-    assert not override.exists()
-    held = g.OLD
-    signal.signal(signal.SIGTERM, lambda *_: sys.exit(143))
+    for w in WORKLOADS: check_rows(w,SEEDS[w][0])
+    subprocess.run(['javac','-cp',str(JAR),'-d',str(P/'chclasses'),str(Path(__file__).with_name('Q15.java'))],check=True)
+    save(P/'protocol.json',dict(**info,budget=N,clients=CLIENTS,workloads=WORKLOADS,methods=['gpt','agent'],
+        warmup_seconds=15,measure_seconds=90,baseline=DEFAULTS,baseline_score='max3',
+        challenger='strict record then min of 3 new repeats',chbenchmark='aggregate requests/s, Q15 local CTE'))
+    for sig in (signal.SIGTERM,signal.SIGINT,signal.SIGHUP):
+        signal.signal(sig,lambda n,_:sys.exit(128+n))
     try:
         q.log(state='prepare')
-        held.rename(a.HELD)
-        override.write_text('[mysqld]\ninnodb_buffer_pool_load_at_startup=OFF\n'
-                            'innodb_buffer_pool_dump_at_shutdown=OFF\n')
+        save(marker,dict(sha256=digest(g.OLD),run_id=info['run_id']))
+        g.OLD.rename(a.HELD)
+        override.write_text('[mysqld]\ninnodb_buffer_pool_load_at_startup=OFF\ninnodb_buffer_pool_dump_at_shutdown=OFF\n')
         override.chmod(0o644)
-        a.deploy({}, True)
-        save(P / 'protocol.json', dict(budget=N, clients=CLIENTS, workloads=WORKLOADS,
-                                        warmup_seconds=15, measure_seconds=90, isolates=False,
-                                        mysql_isolation='REPEATABLE READ',
-                                        baseline=dict(innodb_buffer_pool_size='134217728',
-                                                      innodb_redo_log_capacity='104857600'),
-                                        optimizer='gpt', baseline_score='max3', challenger='strict record then minimum of three additional trials'))
-        if os.environ.get('PAIRED_SMOKE') == '1':
-            chosen = os.environ.get('PAIRED_SMOKE_WORKLOADS')
-            smoke_workloads = chosen.split(',') if chosen else WORKLOADS
-            for w in smoke_workloads:
-                # One real 15+90s sample to validate reset, metrics and baseline.
-                r = trial(w, 'smoke', 0, {}, 1)
-                q.log(workload=w, method='smoke', round=0, state='smoke_ok',
-                      rate=r['rate'], p95_ms=r['p95_ms'], source=r.get('source'))
-            q.log(state='finished')
-        else:
-            for w in WORKLOADS:
-                # Seed check; the actual reset happens for every trial.
-                reset_workload(w)
-                q.execute(w, 'gpt')
-            q.log(state='finished')
-        return
-    finally:
-        signal.signal(signal.SIGTERM, signal.SIG_IGN)
-        restored = False
-        if a.HELD.is_file() and not g.OLD.exists():
-            override.unlink(missing_ok=True)
-            a.HELD.rename(g.OLD)
-            g.restart()
-            restored = True
-        if restored and not (P / 'status.json').exists():
-            q.log(state='stopped')
-
-if __name__ == '__main__':
-    try:
-        main()
+        v=a.deploy({},True)
+        save(P/'startup_defaults.json',{k:v[k] for k in DEFAULTS})
+        for w in WORKLOADS:
+            for method in ('gpt','agent'):
+                q.execute(w,method)
+        q.log(state='finished')
     except BaseException as exc:
-        if (P / 'status.json').exists():
-            q.log(state='error', error=repr(exc))
-        traceback.print_exc()
+        q.log(state='error',error=repr(exc)[:200])
         raise
+    finally:
+        for sig in (signal.SIGTERM,signal.SIGINT,signal.SIGHUP):signal.signal(sig,signal.SIG_IGN)
+        if marker.exists():restore()
+
+if __name__=='__main__':
+    main()
