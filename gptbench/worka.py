@@ -50,6 +50,7 @@ def trial(w,method,n,c,repeat):
     start()
     v=dict(sql('show global variables'))
     g.verify(v)
+    assert int(v['innodb_redo_log_capacity'])==BASE and int(v['innodb_page_size'])==32768
     assert int(v[g.POOL])==BASE and v['log_bin']=='ON' and v['innodb_buffer_pool_load_at_startup']=='OFF'
     assert sql('select min(ycsb_key),max(ycsb_key) from ycsba.usertable')[0]==['0','499999']
     if c:

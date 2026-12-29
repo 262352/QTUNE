@@ -78,7 +78,7 @@ connect-timeout=120
     (P/'init.done').touch()
 def load():
     import pymysql
-    with pymysql.connect(user='root',unix_socket=str(SOCK),database=DB,autocommit=True,read_timeout=900) as db,db.cursor() as cur:
+    with pymysql.connect(user='root',unix_socket=str(SOCK),database=DB,autocommit=True,read_timeout=7200) as db,db.cursor() as cur:
         cur.execute('select coalesce(max(ycsb_key)+1,0) from usertable')
         lo=cur.fetchone()[0]
         assert lo%10000==0
