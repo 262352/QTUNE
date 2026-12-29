@@ -83,9 +83,11 @@ def evaluate(w,method,n,c,threshold,force=False):
         pick=min(samples,key=lambda x:x['rate'])
     else:
         assert len(samples)==4
-        pick=min(samples[1:],key=lambda x:x['rate'])
-    return dict(round=n,config=c,cost=pick['cost'],rate=pick['rate'],p95_ms=pick['p95_ms'],
-        metric=pick['metric'],samples=[{k:v for k,v in x.items() if k!='metric'} for x in samples],
+        pick=min(samples,key=lambda x:x['rate'])
+    return dict(round=n,config=c,selected_repeat=samples.index(pick)+1,
+        policy='max3' if conservative and n in (0,'control') else 'min4' if conservative and len(samples)==4 else 'single' if len(samples)==1 else 'min3' if conservative else 'median',
+        cost=pick['cost'],rate=pick['rate'],p95_ms=pick['p95_ms'],
+        metric=pick['metric'],samples=[{k:v for k,v in x.items() if k!='metric' or conservative} for x in samples],
         wall_s=round(time.monotonic()-t,2),valid=True)
 def commit(path,rows,r):
     assert len(rows)==r['round']
@@ -97,14 +99,14 @@ def write(path,rows):
     best=rows[0]['cost']
     with dest.with_suffix('.tmp').open('w') as f:
         wr=csv.writer(f)
-        wr.writerow(['round','valid','TPS_or_QPS','p95_ms','best_primary','best_gain_pct','repeats','wall_s','round_gain_pct','raw_rates','baseline_max'])
+        wr.writerow(['round','valid','TPS_or_QPS','p95_ms','best_primary','best_gain_pct','repeats','wall_s','round_gain_pct','raw_rates','baseline_max','policy','selected_repeat'])
         for x in rows:
-            if x['valid']:best=min(best,x['cost'])
-            wr.writerow([x['round'],x['valid'],x.get('rate'),x.get('p95_ms'),abs(best),round(gain(rows[0]['cost'],best),4),len(x.get('samples',[])),x.get('wall_s'),round(gain(rows[0]['cost'],x['cost']),4) if x['valid'] else '',json.dumps([s['rate'] for s in x.get('samples',[])]),abs(rows[0]['cost'])])
+            if x['valid'] and x.get('policy')!='single_unconfirmed':best=min(best,x['cost'])
+            wr.writerow([x['round'],x['valid'],x.get('rate'),x.get('p95_ms'),abs(best),round(gain(rows[0]['cost'],best),4),len(x.get('samples',[])),x.get('wall_s'),round(gain(rows[0]['cost'],x['cost']),4) if x['valid'] else '',json.dumps([s['rate'] for s in x.get('samples',[])]),abs(rows[0]['cost']),x.get('policy'),x.get('selected_repeat')])
     dest.with_suffix('.tmp').replace(dest)
     log(workload=path.name,method=path.parent.name,round=rows[-1]['round'],state='recorded',gain=gain(rows[0]['cost'],best))
 def picked(rows):
-    return min((r for r in rows if r['valid']),key=lambda r:r['cost'])
+    return min((r for r in rows if r['valid'] and r.get('policy')!='single_unconfirmed'),key=lambda r:r['cost'])
 class Matched:
     def get_default_result(self):
         return abs(self.history[0]['cost'])

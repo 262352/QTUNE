@@ -84,6 +84,10 @@ def reset_workload(w):
     """Restore the workload to its own seed before every measurement."""
     seed, tables = SEEDS[w]
     working = SCHEMAS[w]
+    # SF50 only: BenchBase writes exclusively to added_tweets. Recopy static tables
+    # once per process (also after resume), keeping their physical layout constant.
+    if w=='twitter' and TWITTER_SCALE==50 and getattr(reset_workload,'loaded',False):
+        tables=['added_tweets']
     with mysql_conn() as c, c.cursor() as cur:
         cur.execute('SET FOREIGN_KEY_CHECKS=0')
         for t in tables:
@@ -94,6 +98,7 @@ def reset_workload(w):
         for t in tables:
             cur.execute('ANALYZE TABLE `%s`.`%s`' % (working, t))
         cur.fetchall()
+    if w=='twitter' and TWITTER_SCALE==50:reset_workload.loaded=True
 
 def _set(node, name, value, attrs=None):
     if attrs is None:
@@ -129,6 +134,10 @@ def make_xmls():
     _set(root, 'terminals', '16')
     for work in root.findall('works/work'):
         _set(work, 'time', '90'); _set(work, 'warmup', '15'); _set(work, 'rate', 'unlimited')
+    if TWITTER_SCALE==50:
+        _set(root,'scalefactor','50')
+        _set(root,'tracefile',str(sf50_trace()))
+        _set(root,'randomSeed','0')
     doc.write(P / 'twitter.xml', encoding='unicode', xml_declaration=True)
 
     # CH-benCHmark: host5's mixed TPCC/TPC-H structure on MySQL.
@@ -217,21 +226,83 @@ def trial(w, method, n, c, repeat):
     if v['innodb_buffer_pool_dump_at_shutdown']!='OFF':
         raise RuntimeError('buffer pool dump enabled')
     q.log(workload=w, method=method, round=n, repeat=repeat, state='benchmark')
+    before=q.metrics()
     result = run_bench(w)
-    result.update(cost=q.objective(w, result), metric=q.metrics(),
+    after=q.metrics()
+    result['window_delta']={k:after[k]-before[k] for k in ('buffer_pool_reads','buffer_pool_read_requests',
+        'buffer_pool_wait_free','log_waits','lock_row_lock_waits') if k in before and k in after}
+    result.update(cost=q.objective(w, result), metric=after,
                   actual={k: v[k] for k in (c or DEFAULTS)})
     assert result['rate'] > 0 and result['p95_ms'] > 0
     return result
 q.trial = trial
 
 # ---------------------------------------------------------------- lifecycle
+def choose_scale(sf):
+    """Select a distinct run directory. Never mix scale factors in one optimizer."""
+    global P, WORKLOADS, TWITTER_SCALE
+    TWITTER_SCALE=sf
+    if sf==10:
+        return
+    if sf!=50:raise ValueError(sf)
+    P=STATE/'paired50-sf50'
+    q.P=m.ROOT=g.D=P
+    WORKLOADS=['twitter']
+    SEEDS['twitter']=('paired50twitter_sf50_seed',SEEDS['twitter'][1])
+    EXPECTED['twitter']=dict(tweets=20000*sf,user_profiles=500*sf,added_tweets=0)
+
+def sf50_trace():
+    original=BENCHBASE/'data/twitter/twitter_tweetids.txt'
+    trace=P/'twitter-tweetids.dat'
+    # Preserve the source trace's ordering and map point reads to loaded keys.
+    with original.open() as src, trace.open('w') as dst:
+        for value in src:
+            print((int(value)-1)%EXPECTED['twitter']['tweets']+1,file=dst)
+    return trace
+
+def prepare_sf50():
+    """Only called by an explicitly requested SF50 run under both database locks."""
+    seed,tables=SEEDS['twitter']
+    working=SCHEMAS['twitter']
+    assert seed=='paired50twitter_sf50_seed' and working=='paired50twitter'
+    def validate(db):
+        check_rows('twitter',db)
+        with mysql_conn(db) as c,c.cursor() as cur:
+            cur.execute('select (select count(*) from follows),(select count(*) from followers)')
+            a,b=cur.fetchone()
+            if not a or a!=b:raise RuntimeError('SF50 follows mismatch')
+            return a
+    with mysql_conn() as c,c.cursor() as cur:
+        cur.execute('select count(*) from information_schema.schemata where schema_name=%s',(seed,))
+        if not cur.fetchone()[0]:
+            # Use the existing disposable trial schema. No new grants or edits to SF10 seed.
+            with mysql_conn(working) as db,db.cursor() as work:
+                work.execute('SET FOREIGN_KEY_CHECKS=0')
+                for t in tables:work.execute('TRUNCATE TABLE `%s`'%t)
+            with tempfile.TemporaryDirectory(dir=P) as out, (P/'load.log').open('w') as log:
+                subprocess.run(['java','-Xmx2g','-jar',str(JAR),'-b','twitter','-c',str(P/'twitter.xml'),
+                    '--create=false','--load=true','--execute=false','-d',out],
+                    cwd=BENCHBASE,stdout=log,stderr=subprocess.STDOUT,check=True,timeout=7200)
+            validate(working)
+            cur.execute('CREATE DATABASE `%s`'%seed)
+            for t in tables:
+                cur.execute(f'CREATE TABLE `{seed}`.`{t}` LIKE `{working}`.`{t}`')
+                cur.execute(f'INSERT INTO `{seed}`.`{t}` SELECT * FROM `{working}`.`{t}`')
+    edges=validate(seed)
+    EXPECTED['twitter'].update(followers=edges,follows=edges)
+    save(P/'scale.json',dict(scale=TWITTER_SCALE,seed=seed,counts=EXPECTED['twitter']))
+
+TWITTER_SCALE=10
+
 def main():
     os.umask(0o077)
     parser=argparse.ArgumentParser()
     mode=parser.add_mutually_exclusive_group(required=True)
     mode.add_argument('--fresh',action='store_true')
     mode.add_argument('--resume',action='store_true')
+    parser.add_argument('--twitter-scale',type=int,choices=(10,50),default=10)
     args=parser.parse_args()
+    choose_scale(args.twitter_scale)
     guard=(STATE/'paired50.lock').open('a')
     lock=(STATE/'online.lock').open('a')
     for fd in (guard,lock):
@@ -282,11 +353,12 @@ def main():
         os.symlink((STATE/'paired60/knowledge_collection').resolve(strict=True),P/'knowledge_collection')
     if not (P/'bounds.json').exists():shutil.copyfile(STATE/'paired60/bounds.json',P/'bounds.json')
     make_xmls()
-    for w in WORKLOADS: check_rows(w,SEEDS[w][0])
+    for w in WORKLOADS:
+        if w!='twitter' or TWITTER_SCALE==10: check_rows(w,SEEDS[w][0])
     subprocess.run(['javac','-cp',str(JAR),'-d',str(P/'chclasses'),str(Path(__file__).with_name('Q15.java'))],check=True)
-    save(P/'protocol.json',dict(**info,budget=N,clients=CLIENTS,workloads=WORKLOADS,methods=['gpt','agent'],
+    save(P/'protocol.json',dict(**info,twitter_scale=TWITTER_SCALE,budget=N,clients=CLIENTS,workloads=WORKLOADS,methods=['gpt','agent'],
         warmup_seconds=15,measure_seconds=90,baseline=DEFAULTS,baseline_score='max3',
-        challenger='strict record then min of 3 new repeats',chbenchmark='aggregate requests/s, Q15 local CTE'))
+        challenger='strict record then min of first and 3 new repeats',chbenchmark='aggregate requests/s, Q15 local CTE'))
     for sig in (signal.SIGTERM,signal.SIGINT,signal.SIGHUP):
         signal.signal(sig,lambda n,_:sys.exit(128+n))
     try:
@@ -296,6 +368,7 @@ def main():
         override.write_text('[mysqld]\ninnodb_buffer_pool_load_at_startup=OFF\ninnodb_buffer_pool_dump_at_shutdown=OFF\n')
         override.chmod(0o644)
         v=a.deploy({},True)
+        if TWITTER_SCALE==50:prepare_sf50()
         save(P/'startup_defaults.json',{k:v[k] for k in DEFAULTS})
         for w in WORKLOADS:
             for method in ('gpt','agent'):
