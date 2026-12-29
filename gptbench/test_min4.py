@@ -16,4 +16,11 @@ class Score(unittest.TestCase):
                         self.assertEqual(t.call_count,len(rates))
                         self.assertEqual(result['rate'],expected)
                         self.assertEqual(result['cost'],-expected)
+    def test_single_candidate_with_max_baseline(self):
+        for method in ('gpt','agent'):
+            for n,rates,expected in [(0,[80,95,90],95),(1,[105],105),(2,[80],80)]:
+                obs=[dict(cost=-r,rate=r,p95_ms=1,metric={}) for r in rates]
+                with patch.object(q,'SINGLE_TRIAL',True),patch.object(q,'CONSERVATIVE_SCORING',True),patch.object(q,'trial',side_effect=obs) as t:
+                    result=q.evaluate('twitter',method,n,{},-95,n==0)
+                    self.assertEqual((t.call_count,result['rate']),(len(rates),expected))
 if __name__=='__main__':unittest.main()

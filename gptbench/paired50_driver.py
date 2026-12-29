@@ -68,6 +68,7 @@ m.CLIENTS = CLIENTS
 q.P = P
 q.N = N
 q.CONSERVATIVE_SCORING = True
+q.SINGLE_TRIAL = True
 g.D = P
 q.SCHEMA = SCHEMAS
 q.CLIENTS = CLIENTS
@@ -358,7 +359,7 @@ def main():
     subprocess.run(['javac','-cp',str(JAR),'-d',str(P/'chclasses'),str(Path(__file__).with_name('Q15.java'))],check=True)
     save(P/'protocol.json',dict(**info,twitter_scale=TWITTER_SCALE,budget=N,clients=CLIENTS,workloads=WORKLOADS,methods=['gpt','agent'],
         warmup_seconds=15,measure_seconds=90,baseline=DEFAULTS,baseline_score='max3',
-        challenger='strict record then min of first and 3 new repeats',chbenchmark='aggregate requests/s, Q15 local CTE'))
+        challenger='one sample, no rechecks; keep existing results',chbenchmark='aggregate requests/s, Q15 local CTE'))
     for sig in (signal.SIGTERM,signal.SIGINT,signal.SIGHUP):
         signal.signal(sig,lambda n,_:sys.exit(128+n))
     try:

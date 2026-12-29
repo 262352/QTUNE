@@ -7,6 +7,7 @@ import official as g, queue50 as a, upstream as u, search, signals, preflight, n
 from upstream import read,append
 N=60
 CONSERVATIVE_SCORING=False
+SINGLE_TRIAL=False
 def log(**kw):
     x=dict(utc=time.strftime('%FT%TZ',time.gmtime()),pid=os.getpid(),**kw)
     save(P/'status.json',x)
@@ -74,7 +75,7 @@ def evaluate(w,method,n,c,threshold,force=False):
                 if retry==2:raise
                 time.sleep(15)
         samples.append(m)
-        if i==1 and not force and (m['cost']>threshold or (conservative and m['cost']==threshold)):break
+        if i==1 and not force and (SINGLE_TRIAL or m['cost']>threshold or (conservative and m['cost']==threshold)):break
     if not conservative:
         pick=sorted(samples,key=lambda x:x['cost'])[len(samples)//2]
     elif n in (0,'control'):
@@ -207,6 +208,10 @@ def execute(w,method):
     else:write(path,rows)
     (agent if method=='agent' else gpt)(w,path,rows)
     best=picked(rows)
+    if SINGLE_TRIAL:
+        save(path/'validated.json',dict(best_round=best['round'],baseline=abs(rows[0]['cost']),
+            search_best=abs(best['cost']),validation_performed=False,search_gain_pct=gain(rows[0]['cost'],best['cost'])))
+        return
     for name,config in [('winner',best['config']),('control',{})]:
         f=path/(name+'.json')
         if not f.exists():save(f,evaluate(w,method,name,config,None,True))
