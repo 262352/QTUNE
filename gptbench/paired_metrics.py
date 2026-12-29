@@ -21,10 +21,10 @@ def reset_ycsb():
         assert c.rowcount==100000
         c.execute('analyze table paired60ycsb.usertable')
         assert c.fetchall()[-1][-1]=='OK'
-def ycsb():
-    log=ROOT/'bench.log'
+def ycsb(root=ROOT,clients=16,seconds=60):
+    log=root/'bench.log'
     with tempfile.TemporaryDirectory() as out:
-        bb('ycsb',ROOT/'ycsb.xml',out,False,log)
+        bb('ycsb',root/'ycsb.xml',out,False,log)
         f,=Path(out).glob('*.summary.json')
         r=json.loads(f.read_text())
         t=re.sub(r'\x1b\[[0-9;]*m','',log.read_text(errors='replace'))
@@ -39,8 +39,8 @@ def ycsb():
                 raise RuntimeError('contaminated request counters: '+label)
         rate=r['Measured Requests']*1e9/r['Elapsed Time (nanoseconds)']
         assert math.isclose(rate,r['Throughput (requests/second)'],rel_tol=1e-6)
-        assert r['terminals']==16 or str(r['terminals'])=='16'
-        assert rate>0 and 58<=float(r['Elapsed Time (nanoseconds)'])/1e9<=64
+        assert int(r['terminals'])==clients
+        assert rate>0 and seconds-2<=float(r['Elapsed Time (nanoseconds)'])/1e9<=seconds+4
         return dict(rate=rate,completed=r['Measured Requests'],throughput=rate,p95_ms=p['95th Percentile Latency (microseconds)']/1000,
             mean_ms=p['Average Latency (microseconds)']/1000,elapsed=float(r['Elapsed Time (nanoseconds)'])/1e9)
 def analytical(w):
