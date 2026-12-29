@@ -6,6 +6,7 @@ from paired_metrics import ROOT as P, CLIENTS, SCHEMA, ycsb, analytical, reset_y
 import official as g, queue50 as a, upstream as u, search, signals, preflight, native_limits
 from upstream import read,append
 N=60
+CONSERVATIVE_GPT=False
 def log(**kw):
     x=dict(utc=time.strftime('%FT%TZ',time.gmtime()),pid=os.getpid(),**kw)
     save(P/'status.json',x)
@@ -61,7 +62,8 @@ def evaluate(w,method,n,c,threshold,force=False):
     path=P/method/w
     t=time.monotonic()
     samples=[]
-    for i in range(1,4):
+    conservative = CONSERVATIVE_GPT and method == 'gpt'
+    for i in range(1,5 if conservative and not force else 4):
         for retry in range(3):
             try:
                 m=trial(w,method,n,c,i)
@@ -71,8 +73,16 @@ def evaluate(w,method,n,c,threshold,force=False):
                 if retry==2:raise
                 time.sleep(15)
         samples.append(m)
-        if i==1 and not force and m['cost']>threshold:break
-    pick=sorted(samples,key=lambda x:x['cost'])[len(samples)//2]
+        if i==1 and not force and (m['cost']>threshold or (conservative and m['cost']==threshold)):break
+    if not conservative:
+        pick=sorted(samples,key=lambda x:x['cost'])[len(samples)//2]
+    elif n in (0,'control'):
+        pick=max(samples,key=lambda x:x['rate'])
+    elif force or len(samples)==1:
+        pick=min(samples,key=lambda x:x['rate'])
+    else:
+        assert len(samples)==4
+        pick=min(samples[1:],key=lambda x:x['rate'])
     return dict(round=n,config=c,cost=pick['cost'],rate=pick['rate'],p95_ms=pick['p95_ms'],
         metric=pick['metric'],samples=[{k:v for k,v in x.items() if k!='metric'} for x in samples],
         wall_s=round(time.monotonic()-t,2),valid=True)
@@ -86,10 +96,10 @@ def write(path,rows):
     best=rows[0]['cost']
     with dest.with_suffix('.tmp').open('w') as f:
         wr=csv.writer(f)
-        wr.writerow(['round','valid','TPS_or_QPS','p95_ms','best_primary','best_gain_pct','repeats','wall_s'])
+        wr.writerow(['round','valid','TPS_or_QPS','p95_ms','best_primary','best_gain_pct','repeats','wall_s','round_gain_pct','raw_rates'])
         for x in rows:
             if x['valid']:best=min(best,x['cost'])
-            wr.writerow([x['round'],x['valid'],x.get('rate'),x.get('p95_ms'),abs(best),round(gain(rows[0]['cost'],best),4),len(x.get('samples',[])),x.get('wall_s')])
+            wr.writerow([x['round'],x['valid'],x.get('rate'),x.get('p95_ms'),abs(best),round(gain(rows[0]['cost'],best),4),len(x.get('samples',[])),x.get('wall_s'),round(gain(rows[0]['cost'],x['cost']),4) if x['valid'] else '',json.dumps([s['rate'] for s in x.get('samples',[])])])
     dest.with_suffix('.tmp').replace(dest)
     log(workload=path.name,method=path.parent.name,round=rows[-1]['round'],state='recorded',gain=gain(rows[0]['cost'],best))
 def picked(rows):
