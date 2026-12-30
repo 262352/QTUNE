@@ -220,7 +220,7 @@ def trial(w, method, n, c, repeat):
     a.deploy({},True)
     reset_workload(w)
     check_rows(w,SCHEMAS[w])
-    v = q.activate(w,c)
+    v = q.activate_candidate(w,c)
     if not c:
         g.verify(v,True)
         save(P/method/w/'default_readback.json',{k:v[k] for k in DEFAULTS})
@@ -248,7 +248,7 @@ def choose_scale(sf):
     if sf!=50:raise ValueError(sf)
     P=STATE/'paired50-sf50'
     q.P=m.ROOT=g.D=P
-    WORKLOADS=['twitter']
+    WORKLOADS=['twitter','ycsb','chbenchmark']
     SEEDS['twitter']=('paired50twitter_sf50_seed',SEEDS['twitter'][1])
     EXPECTED['twitter']=dict(tweets=20000*sf,user_profiles=500*sf,added_tweets=0)
 

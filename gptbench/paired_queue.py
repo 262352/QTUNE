@@ -25,6 +25,44 @@ def check_budget(w,c):
     ram=int(c.get('innodb_buffer_pool_size',default_pool))
     per=sum(int(c.get(k,0)) for k in ('join_buffer_size','sort_buffer_size','read_buffer_size','tmp_table_size','query_prealloc_size'))
     return ram+CLIENTS[w]*per <= min(read(P/'bounds.json')['budget'],int(.85*g.psutil.virtual_memory().available)+min(4*2**30,int(sql('select @@innodb_buffer_pool_size')[0][0]))) and not 0<int(c.get('max_user_connections',0))<CLIENTS[w]
+class InvalidCandidate(ValueError):
+    """The isolated trial failed, but a verified default restart succeeded."""
+
+def startup_config(requested, initial, cap, limit):
+    # MySQL starts with one pool instance below 1 GiB. The startup unit
+    # above it is recorded separately from the small baseline's chunk.
+    conf = dict(requested)
+    key = 'innodb_buffer_pool_size'
+    if key not in conf:
+        return conf
+    size = int(conf[key])
+    chunk = int(conf.get('innodb_buffer_pool_chunk_size',initial['innodb_buffer_pool_chunk_size']))
+    if size <= 0 or chunk <= 0:
+        raise InvalidCandidate('invalid pool or chunk size')
+    instances = int(conf.get('innodb_buffer_pool_instances',0))
+    unit = chunk if size < 2**30 else (instances*chunk if instances else int(cap['chunk']))
+    if unit <= 0:
+        raise InvalidCandidate('invalid pool unit')
+    aligned = ((size + unit - 1)//unit)*unit
+    if aligned > min(int(cap['poolcap']),int(limit)):
+        raise InvalidCandidate('aligned pool exceeds search or memory limit')
+    conf[key] = aligned
+    return conf
+
+def activate_candidate(w, c):
+    if not c:
+        return activate(w,c)
+    try:
+        return activate(w,c)
+    except (ValueError, MemoryError, g.mysql.connector.Error,
+            subprocess.CalledProcessError, subprocess.TimeoutExpired, RuntimeError) as exc:
+        # Never consume a trial on a disk, baseline or recovery failure.
+        if isinstance(exc, RuntimeError) and not str(exc).startswith(
+                ('setting mismatch ', 'mysql unavailable', 'unexpected warm cache')):
+            raise
+        a.deploy({},True)
+        raise InvalidCandidate(str(exc)[:240]) from exc
+
 def activate(w,c):
     if shutil.disk_usage('/var/lib/mysql').free<9*2**30:raise RuntimeError('Low free space')
     if w=='ycsb':
@@ -70,6 +108,8 @@ def evaluate(w,method,n,c,threshold,force=False):
             try:
                 m=trial(w,method,n,c,i)
                 break
+            except InvalidCandidate:
+                raise
             except Exception:
                 traceback.print_exc()
                 if retry==2:raise
@@ -174,16 +214,26 @@ def agent(w,path,rows):
             log(method='agent',workload=w,round=n,state='beam')
             pending[layer]=search.expand(w,layer,context,names,bounds,v,past)
         knob=pending[layer][(n-1)%u.K]
-        c={names[i]:x for i,x in knob.items()}
-        if not check_budget(w,c):
-            r=dict(round=n,config=c,cost=1e9,knob=knob,valid=False,metric={},error='budget')
-            commit(path,rows,r)
-            past.append(dict(round=n,knob=knob,metric={},throughput=0))
-            continue
-        r=evaluate(w,'agent',n,c,picked(rows)['cost'])
-        r['knob']=knob
+        requested={names[i]:x for i,x in knob.items()}
+        c=requested
+        try:
+            if SINGLE_TRIAL and 'innodb_buffer_pool_size' in requested:
+                cap=read(P/'bounds.json')
+                pool_id=next(i for i in knob if names[i]=='innodb_buffer_pool_size')
+                c=startup_config(requested,v,cap,bounds[pool_id]['max_value'])
+            if not check_budget(w,c):
+                raise InvalidCandidate('budget')
+            r=evaluate(w,'agent',n,c,picked(rows)['cost'])
+            applied=r['samples'][r['selected_repeat']-1]['actual']
+            r['knob']=u.actual(applied,names)
+        except InvalidCandidate as exc:
+            r=dict(round=n,config=c,cost=1e9,knob=knob,valid=False,metric={},
+                   error=str(exc),policy='invalid',samples=[])
+            log(workload=w,method='agent',round=n,state='invalid_candidate',error=str(exc))
+        r['requested_config']=requested
         commit(path,rows,r)
-        past.append(dict(round=n,knob=knob,metric=r['metric'],throughput=1000/r['cost'] if w=='tpch' else r['rate']))
+        past.append(dict(round=n,knob=r['knob'],metric=r['metric'],
+                         throughput=0 if not r['valid'] else (1000/r['cost'] if w=='tpch' else r['rate'])))
     search.catalog=old
 def execute(w,method):
     path=P/method/w
